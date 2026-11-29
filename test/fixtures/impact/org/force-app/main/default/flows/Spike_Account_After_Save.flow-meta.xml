@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <environments>Default</environments>
+    <interviewLabel>Spike Account {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Spike Account After Save</label>
+    <processType>AutoLaunchedFlow</processType>
+    <recordUpdates>
+        <name>Touch_Desc</name><label>Touch Desc</label><locationX>176</locationX><locationY>287</locationY>
+        <inputAssignments><field>Description</field><value><stringValue>touched</stringValue></value></inputAssignments>
+        <inputReference>$Record</inputReference>
+    </recordUpdates>
+    <start>
+        <locationX>50</locationX><locationY>0</locationY>
+        <connector><targetReference>Touch_Desc</targetReference></connector>
+        <filterFormula>ISPICKVAL({!$Record.Industry}, "Energy")</filterFormula>
+        <object>Account</object>
+        <recordTriggerType>Create</recordTriggerType>
+        <triggerType>RecordAfterSave</triggerType>
+    </start>
+    <status>Active</status>
+</Flow>

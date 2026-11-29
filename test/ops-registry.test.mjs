@@ -11,7 +11,7 @@ const names = predicate => ops.filter(predicate).map(op => op.name).sort();
 // Copied from the v0.7.1 effects table in docs/safety.md, with "metadata lists"
 // spelled out and the daemon's own commands (ping, status, reload, org list) added.
 const SAFETY_TABLE = {
-  read: ["query", "describe", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload"],
+  read: ["query", "describe", "record", "impact", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload"],
   "local-write": ["retrieve"],
   "org-write": ["deploy", "apex"]
 };

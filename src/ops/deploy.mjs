@@ -29,6 +29,11 @@ export default {
     state.deployId = deploy.id;
     const result = await abortable(deploy.pollStatus({ frequency: Duration.seconds(2), timeout: Duration.minutes(waitMinutes) }), signal,
       () => disconnected(warn, "deploy", org, `deploy ${deploy.id ?? "(id unavailable)"}; source tracking not updated for deploy ${deploy.id ?? "(id unavailable)"}`));
+    if (result.response.success && !checkOnly) {
+      const username = o.getUsername();
+      ctx.session.clearDescribes(org, username);
+      ctx.session.clearImpact(org, username);
+    }
     throwIfAborted(signal);
     // Keep scratch-org source tracking in step, as `sf project deploy start` does.
     if (result.response.success && !checkOnly && (await o.tracksSource())) {

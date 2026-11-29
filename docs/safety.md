@@ -17,7 +17,7 @@ project queue), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
 
 | Effect | Built-in commands | Scratch | Sandbox | Production / unknown |
 | --- | --- | --- | --- | --- |
-| `read` | query, describe, metadata lists, logs, org, org list, tracking, test | allow | allow | allow |
+| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test | allow | allow | allow |
 | `local-write` | retrieve | allow | allow | allow |
 | `org-write` | deploy, apex, REST POST/PATCH/PUT | allow | allow | ask |
 | `destructive` | REST DELETE | allow | ask | ask |
@@ -48,7 +48,7 @@ Cached org types are preserved. The invalidation rules are in
 operation:
 
 - Retry-safe built-ins are retried once on a fresh connection, even if the call
-  had already started: `query`, `describe`, `org`, `list-metadata-types`,
+  had already started: `query`, `describe`, `record`, `impact`, `org`, `list-metadata-types`,
   `list-metadata`, `tracking`, `logs`, `logs get`, `test`, and REST GET/HEAD.
 - `deploy`, `retrieve`, `apex`, and REST POST/PATCH/PUT/DELETE are retried only if
   the session failed before the call started (for example, while connecting).

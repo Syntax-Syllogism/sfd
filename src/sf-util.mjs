@@ -34,6 +34,14 @@ export function rawListEntry(fields, org, lastUsed) {
 }
 
 export const soqlString = (/** @type {unknown} */ value) => `'${String(value).replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+/** @param {unknown} error */
+export function isSessionError(error) {
+  if (typeof error !== "object" || error === null) return false;
+  const details = /** @type {{errorCode?: string, name?: string}} */ (error);
+  const code = details.errorCode ?? details.name;
+  return code === "INVALID_SESSION_ID" || code === "INVALID_AUTH_HEADER";
+}
+
 const LOG_FIELDS = "Id, LogUser.Username, Operation, Request, Status, LogLength, StartTime, DurationMilliseconds";
 export const LOG_CLOCK_SKEW_MS = 5 * 60 * 1000;
 

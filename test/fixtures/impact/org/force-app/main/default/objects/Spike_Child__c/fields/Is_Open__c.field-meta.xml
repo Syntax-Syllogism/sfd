@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Is_Open__c</fullName>
+    <label>Is Open</label><type>Checkbox</type><formula>Status__c = "Open" &amp;&amp; NOT(ISBLANK(Parent__r.Last_Status__c))</formula><formulaTreatBlanksAs>BlankAsZero</formulaTreatBlanksAs>
+</CustomField>

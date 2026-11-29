@@ -6,7 +6,7 @@ description: "How sfd bounds Salesforce API fan-out, retries reads that hit a re
 How sfd bounds Salesforce API fan-out, retries read calls that hit a request
 limit, and reports the last-seen API usage per org. Source: `src/limit.mjs`
 (`limiter`, `withBackoff`, `LIMIT_ERRORS`), `src/org-session.mjs` (`withConn`),
-`src/ops/` (`org-list.mjs`, `list-metadata.mjs`, `status.mjs`, `reload.mjs`), and the `status` branch of `run()`
+`src/impact/source.mjs` (`impactSource`), `src/ops/` (`org-list.mjs`, `list-metadata.mjs`, `status.mjs`, `reload.mjs`), and the `status` branch of `run()`
 in `bin/sfd.mjs`. Tests: `test/limit.test.mjs`, and in `test/ops-org.test.mjs`,
 `test/ops-metadata.test.mjs` and `test/org-session.test.mjs` the cases "org list holds timed-out slots until the work settles", "metadata
 listing bounds concurrent chunks" and "limit retries apply to reads and usage is
@@ -18,6 +18,7 @@ reported and cleared".
 | --- | --- | --- |
 | `org list --status`: non-scratch refresh checks and Dev Hub `ScratchOrgInfo` queries, combined | 4 | One `orgList` call |
 | `list-metadata`: one `metadata.list` per chunk of three types | 2 | One `listMetadata` call |
+| `impact`: Tooling and REST queries, describes and Metadata API reads (batches of up to 10 names), combined | 4 | One `impact` run |
 
 - `limiter(max)` in `src/limit.mjs` returns `run(fn)`. It queues work and starts
   it when a slot is free. Metadata listing drains all chunks before retrying,
@@ -29,8 +30,10 @@ reported and cleared".
 - A timed-out check reports `Timeout` at its deadline, but keeps its slot until
   the underlying call settles. A later exhausted Dev Hub limit is logged by the
   daemon.
-- The bound applies only to these two fan-outs. It is not a global per-org
+- The bound applies only to these fan-outs. It is not a global per-org
   limiter. Plugin workers use their own connections and are not covered.
+- `impact` wraps every call in one limiter, including target resolution, so the
+  four slots are shared. Each call backs off independently through `withBackoff`.
 
 ## Retrying limit errors
 

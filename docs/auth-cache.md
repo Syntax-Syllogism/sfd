@@ -4,7 +4,9 @@ description: "How the daemon decides when cached orgs, connections, traces, meta
 ---
 
 Source: `src/org-session.mjs` (`authStamp`, `rwlock`, `invalidate`,
-`refreshIfAuthChanged`, `getOrg`, `withConn`), `src/handlers.mjs` (`projectQueue`,
+`refreshIfAuthChanged`, `getOrg`, `withConn`, `describeSObject`, `describeGlobal`,
+`clearDescribes`), `src/ops/deploy.mjs` (the describe clear after a successful deploy),
+`src/handlers.mjs` (`projectQueue`,
 `clearProjects`, and the `sizes` test hook), `src/plugin/supervisor.mjs` (`authChanged`),
 `src/plugin/worker.mjs` (the `auth-changed` message) and `src/daemon.mjs` (the
 `onAuthChanged` wiring). Tests: `test/org-session.test.mjs` (the auth stamp, reload
@@ -19,15 +21,20 @@ race, scoped session error and cache-size cases). The soak case runs with
 | `usernames` (alias to username) | alias | yes | the same keys |
 | `traces` (TraceFlag state) | alias | yes | the same keys |
 | `typeCache` (metadata type lists) | alias | yes | the same keys |
+| Impact automation, Process Builder metadata, and `--graph` second-hop reads | alias, API version, target (for automation), and inactive flag; graph reads add the parent result's fetch time | yes | the same keys |
+| `sobjectCache`, `globalCache` (sObject describes) | alias, API version, and for individual describes the object and Tooling flag | yes | the same keys |
 | `safetyTypes`, `cachedTypes`, `cachedUsernames`, `org-types.json` | username | only on `sfd reload`; an auth change keeps known types and drops alias entries whose alias now names another username | no; org types are kept |
 | `apiUsage` (last-seen API usage) | alias or username | yes | no |
 | `StateAggregator` instance | process | yes | no |
 | `SfProject` instances | process | only through `clearProjects()` | not applicable |
 | Plugin worker connections | username | all of them | that username (or all, if the username is unknown) |
 
-Every clear goes through `invalidate(scope)`. Do not add a new direct clear of
-these maps elsewhere; add it to `invalidate` so the lock and the plugin
-forwarding apply.
+Auth-related clears go through `invalidate(scope)` so the lock and the plugin
+forwarding apply. A successful deploy that applies changes also clears the two
+sObject describe caches for the target alias and any cached aliases for the
+same username. This also clears impact results and Process Builder metadata.
+Validation-only deploys keep both caches. Impact entries expire after 10 minutes,
+and `sfd impact --fresh` clears the selected alias before fetching.
 
 ## Scopes
 

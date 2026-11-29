@@ -41,6 +41,8 @@ version.
 | `sfd list-metadata-types` | Supported metadata types, folder markers and child types; cached per org and API version | `sf org list metadata-types` |
 | `sfd list-metadata -m <Type>[,<Type>…]` | Live member names; `--details` for audit fields, `--folder <name>` for folder contents | `sf org list metadata` |
 | `sfd describe <sobject>` | Compact describe; `--raw` for the full one. `--tooling` | `sf sobject describe` |
+| `sfd impact <Object>[.<Field>]` | Save-time flows, triggers, validation rules and roll-ups in execution order, plus Agentforce actions that call the Apex or flows found. `--graph mermaid\|dot` shows component dependencies. `--op insert\|update\|delete`, `--inactive`, `--fresh`. [Impact](docs/impact.md) | |
+| `sfd record <id>` | Labeled fields, lookup names, modifier and recent field history. `--all-fields`, `--history <n>`, `--no-history`. [Record inspection](docs/record.md) | |
 | `sfd deploy -d <path> \| -m <Type[:Name]>` | Deploy source. `--check-only`, `-l <level>`, `-t <test>`, `-w <minutes>` | `sf project deploy start` |
 | `sfd retrieve [-d <path> \| -m <Type[:Name]> \| -x <package.xml>]` | Retrieve source; no selector pulls tracked remote changes. `--ignore-conflicts`, `-w <minutes>` | `sf project retrieve start` |
 | `sfd tracking [--local \| --remote] [--conflicts]` | List local, remote and conflicting source-tracked changes; `--conflicts` shows only conflicts | |
@@ -257,7 +259,7 @@ The stores read, how each call is classified, the JSON shape and the limits are
 described in [docs/discover.md](docs/discover.md).
 
 The agent reference includes metadata type discovery and member listing alongside
-query, source and log operations. Print a compact command reference with
+query, record, impact, source and log operations. Print a compact command reference with
 `sfd agents-snippet`, or add it to your project's agent instructions:
 
 ```bash

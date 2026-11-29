@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+### Added
+
+- `sfd record <id>` for full single-record inspection
+- `sfd impact` to show what a Salesforce save sets off
+- Component dependency graphs in `sfd impact` output
+- `sfd impact` now reports Agentforce actions that invoke impacted components
+- The docs site now publishes `llms.txt`, an index of every page for coding agents, through docs theme 0.5.0
+
+### Fixed
+
+- The docs site sidebar is now flat; pages no longer appear nested under `..` › `docs`
+
 ## [0.9.0] - 2026-11-25
 
 ### Added

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <assignments>
+        <name>Set_Status</name><label>Set Status</label><locationX>176</locationX><locationY>287</locationY>
+        <assignmentItems><assignToReference>$Record.Status__c</assignToReference><operator>Assign</operator><value><stringValue>Open</stringValue></value></assignmentItems>
+    </assignments>
+    <environments>Default</environments>
+    <interviewLabel>Spike Before {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Spike Child Before Save</label>
+    <processType>AutoLaunchedFlow</processType>
+    <start>
+        <locationX>50</locationX><locationY>0</locationY>
+        <connector><targetReference>Set_Status</targetReference></connector>
+        <filterFormula>ISBLANK({!$Record.Reason__c})</filterFormula>
+        <object>Spike_Child__c</object>
+        <recordTriggerType>CreateAndUpdate</recordTriggerType>
+        <triggerType>RecordBeforeSave</triggerType>
+    </start>
+    <status>Active</status>
+    <triggerOrder>10</triggerOrder>
+</Flow>

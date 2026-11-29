@@ -182,6 +182,6 @@ test("help preserves existing command text and shares the metadata", t => {
   assert.equal(result.status, 0, result.stderr);
   const commands = result.stdout.split("Commands:\n")[1].split("\n\nCommon options:")[0];
   assert.equal(commands, commandHelp());
-  const withoutSnippet = commands.split("\n").filter(line => !line.startsWith("  op ") && !line.includes("Run a plugin operation or preview its plan") && !line.startsWith("  plugin list ") && !line.includes("List plugin operations, effects, worker state and problems") && !line.startsWith("  agents-snippet ") && !line.includes("Print agent instructions, or update") && !line.startsWith("  discover ") && !line.includes("Report missed sfd opportunities")).join("\n");
-  assert.equal(withoutSnippet, originalCommands);
+  const existingCommands = commands.split("\n").filter(line => !line.startsWith("  impact ") && !line.includes("What a save sets off") && !line.startsWith("  record ") && !line.startsWith("  op ") && !line.includes("Run a plugin operation or preview its plan") && !line.startsWith("  plugin list ") && !line.includes("List plugin operations, effects, worker state and problems") && !line.startsWith("  agents-snippet ") && !line.includes("Print agent instructions, or update") && !line.startsWith("  discover ") && !line.includes("Report missed sfd opportunities")).join("\n");
+  assert.equal(existingCommands, originalCommands);
 });

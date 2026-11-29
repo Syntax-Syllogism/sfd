@@ -95,6 +95,7 @@ export interface SfConnection {
   identity(): Promise<any>;
   getAuthInfoFields?(): any;
   describe(name: string): Promise<any>;
+  describeGlobal(): Promise<{ sobjects: GlobalSObject[] }>;
   sobject(name: string): any;
   limitInfo?: { apiUsage?: { used: number; limit: number } };
 }
@@ -116,6 +117,12 @@ export interface RestArgs extends Request {
   headers?: Record<string, string>;
 }
 export interface DescribeArgs extends Request { op: "describe"; sobject: string; tooling?: boolean; }
+export interface ImpactArgs extends Request {
+  op: "impact"; target: string; dml?: import("./impact/model.js").Dml; inactive?: boolean; fresh?: boolean;
+  graph?: import("./impact/model.js").GraphFormat;
+}
+
+export interface RecordArgs extends Request { op: "record"; id: string; allFields?: boolean; history?: number; }
 export interface RetrieveArgs extends Request {
   op: "retrieve"; projectDir: string; sourcePaths?: string[]; metadata?: string[];
   manifest?: string; ignoreConflicts?: boolean; waitMinutes?: number;
@@ -137,6 +144,8 @@ export interface ListMetadataArgs extends Request { op: "listMetadata"; types?: 
 export interface TraceUser { id: string; username: string; }
 /** A TraceFlag setup result: whether sfd found, extended or created the flag. */
 export interface Trace { action: string; id: string; expires: string; }
+export interface GlobalSObject { name: string; label: string; keyPrefix: string | null; queryable: boolean; }
+export interface GlobalDescribe { sobjects: GlobalSObject[]; byPrefix: Map<string, GlobalSObject[]>; }
 export interface MetadataTypeInfo { name: string; inFolder: boolean; children: string[]; }
 
 export interface WithConnOptions {
@@ -155,6 +164,11 @@ export interface OrgSession {
   getOrg(alias: string | undefined): Promise<SfOrg>;
   withConn<T>(alias: string | undefined, fn: (conn: SfConnection, org: SfOrg) => T | Promise<T>, options?: WithConnOptions): Promise<T>;
   orgType(alias: string | undefined): Promise<string>;
+  describeSObject(alias: string | undefined, conn: SfConnection, sobject: string, options?: { tooling?: boolean }): Promise<any>;
+  describeGlobal(alias: string | undefined, conn: SfConnection): Promise<GlobalDescribe>;
+  cachedImpact<T>(alias: string | undefined, key: string, load: () => Promise<T>): Promise<{ value: T; cached: boolean; fetchedAt: string }>;
+  clearImpact(alias: string | undefined, username?: string): void;
+  clearDescribes(alias: string | undefined, username?: string): void;
   metadataTypes(alias: string | undefined, conn: SfConnection): Promise<{ types: MetadataTypeInfo[]; apiVersion: string; cached: boolean }>;
   traceFor(conn: SfConnection, alias: string | undefined, user: TraceUser, noTrace: boolean | undefined): Promise<(Trace & { username: string }) | undefined> | undefined;
   invalidate(scope: "all" | { alias?: string; username?: string }, observedStamp?: string): Promise<void>;

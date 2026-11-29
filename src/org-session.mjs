@@ -3,11 +3,12 @@
 // Docs: docs/auth-cache.md, docs/request-limits.md, docs/debug-logs.md.
 import { statSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { createImpactCache } from "./impact/cache.mjs";
 import { paths } from "./paths.mjs";
 import { writeOrgTypes } from "./policy.mjs";
 import { withBackoff, LIMIT_ERRORS } from "./limit.mjs";
 import { asArray } from "./format.mjs";
-import { ensureTrace, serial } from "./sf-util.mjs";
+import { ensureTrace, isSessionError, serial } from "./sf-util.mjs";
 
 /** @typedef {import("./types.js").SfConnection} SfConnection */
 /** @typedef {import("./types.js").SfOrg} SfOrg */
@@ -16,7 +17,6 @@ import { ensureTrace, serial } from "./sf-util.mjs";
 /** @typedef {import("./types.js").MetadataTypeInfo} MetadataTypeInfo */
 /** @typedef {import("./types.js").WithConnOptions} WithConnOptions */
 
-const SESSION_ERRORS = new Set(["INVALID_SESSION_ID", "INVALID_AUTH_HEADER"]);
 const KNOWN_TYPES = new Set(["scratch", "sandbox", "production"]);
 
 /** @param {string} home */
@@ -71,13 +71,14 @@ export function rwlock() {
  * @property {any} core The loaded `@salesforce/core` module.
  * @property {string} home
  * @property {NodeJS.ProcessEnv} env
+ * @property {() => number} [now] Clock used for impact metadata expiry.
  * @property {(username?: string) => void} [onAuthChanged]
  */
 /**
  * @param {OrgSessionOptions} options
  * @returns {import("./types.js").OrgSession}
  */
-export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) {
+export function createOrgSession({ core, home, env, onAuthChanged = () => {}, now = Date.now }) {
   /** @type {Map<string | undefined, Promise<SfOrg>>} */
   const orgs = new Map();
   /** @type {Map<string, { used: number, limit: number }>} */
@@ -139,6 +140,11 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
   }
   /** @type {Map<string | undefined, Map<string, Promise<MetadataTypeInfo[]>>>} */
   const typeCache = new Map();
+  /** @type {Map<string | undefined, Map<string, Promise<any>>>} Raw Salesforce describes. */
+  const sobjectCache = new Map();
+  /** @type {Map<string | undefined, Map<string, Promise<import("./types.js").GlobalDescribe>>>} */
+  const globalCache = new Map();
+  const impactCache = createImpactCache(now);
   /** @type {Map<string | undefined, Trace & { userId: string }>} */
   const traces = new Map();
   const traceQueue = serial();
@@ -155,6 +161,24 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
   const lock = rwlock();
   /** @type {Map<string | undefined, string>} */
   const usernames = new Map();
+
+  /** @param {string | undefined} alias @param {string} [username] */
+  function orgKeys(alias, username) {
+    const keys = new Set([alias, username]);
+    if (username) for (const [key, value] of usernames) if (value === username) keys.add(key);
+    return keys;
+  }
+
+  /** @type {import("./types.js").OrgSession["clearDescribes"]} */
+  function clearDescribes(alias, username) {
+    for (const key of orgKeys(alias, username)) { sobjectCache.delete(key); globalCache.delete(key); }
+  }
+
+  /** @type {import("./types.js").OrgSession["clearImpact"]} */
+  function clearImpact(alias, username) {
+    const keys = username ? orgKeys(alias, username) : [alias];
+    for (const key of keys) impactCache.entries.delete(key);
+  }
   /**
    * @param {"all" | { alias?: string, username?: string }} scope
    * @param {string} [observedStamp]
@@ -165,6 +189,7 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
       if (scope === "all") {
         onAuthChanged();
         orgs.clear(); usernames.clear(); traces.clear(); typeCache.clear(); apiUsage.clear();
+        sobjectCache.clear(); globalCache.clear(); impactCache.entries.clear();
         // An explicit reload starts over; an observed auth change keeps known types.
         if (observedStamp === undefined) clearSafetyTypes();
         await core.StateAggregator.clearInstanceAsync();
@@ -173,9 +198,10 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
       } else {
         const { alias, username } = scope;
         onAuthChanged(username);
-        const keys = new Set([alias, username]);
-        if (username) for (const [key, value] of usernames) if (value === username) keys.add(key);
-        for (const key of keys) { orgs.delete(key); usernames.delete(key); traces.delete(key); typeCache.delete(key); }
+        clearDescribes(alias, username);
+        for (const key of orgKeys(alias, username)) {
+          orgs.delete(key); usernames.delete(key); traces.delete(key); typeCache.delete(key); impactCache.entries.delete(key);
+        }
       }
     });
   }
@@ -237,7 +263,7 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
       started = true;
       return await invoke(conn, org);
     } catch (e) {
-      if (!SESSION_ERRORS.has(e.errorCode ?? e.name)) throw e;
+      if (!isSessionError(e)) throw e;
       await invalidate({ alias, username: org?.getUsername() });
       if (started && !retry) {
         const guidance = write === "retrieve"
@@ -295,8 +321,52 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {} }) 
     return { types: /** @type {MetadataTypeInfo[]} */ (await versions.get(apiVersion)), apiVersion, cached };
   }
 
+  /**
+   * @template T
+   * @param {Map<string | undefined, Map<string, Promise<T>>>} cache
+   * @param {string | undefined} alias
+   * @param {string} key
+   * @param {() => Promise<T>} load
+   */
+  function describeOnce(cache, alias, key, load) {
+    let entries = cache.get(alias);
+    if (!entries) cache.set(alias, entries = new Map());
+    const cached = entries.get(key);
+    if (cached) return cached;
+    const pending = load();
+    entries.set(key, pending);
+    pending.catch(() => { if (entries.get(key) === pending) entries.delete(key); });
+    return pending;
+  }
+
+  /** @type {import("./types.js").OrgSession["describeSObject"]} */
+  function describeSObject(alias, conn, sobject, { tooling = false } = {}) {
+    const api = tooling ? conn.tooling : conn;
+    if (typeof sobject !== "string") return api.describe(sobject);
+    const key = `${conn.getApiVersion()}|${Number(tooling)}|${sobject.toLowerCase()}`;
+    return describeOnce(sobjectCache, alias, key, () => api.describe(sobject));
+  }
+
+  /** @type {import("./types.js").OrgSession["describeGlobal"]} */
+  function describeGlobal(alias, conn) {
+    return describeOnce(globalCache, alias, conn.getApiVersion(), async () => {
+      const result = await conn.describeGlobal();
+      const sobjects = result.sobjects.map(({ name, label, keyPrefix, queryable }) => ({ name, label, keyPrefix, queryable }));
+      /** @type {import("./types.js").GlobalDescribe["byPrefix"]} */
+      const byPrefix = new Map();
+      for (const entry of sobjects) {
+        if (!entry.keyPrefix) continue;
+        const candidates = byPrefix.get(entry.keyPrefix);
+        if (candidates) candidates.push(entry);
+        else byPrefix.set(entry.keyPrefix, [entry]);
+      }
+      return { sobjects, byPrefix };
+    });
+  }
+
   return {
-    getOrg, withConn, orgType, metadataTypes, traceFor, invalidate, refreshIfAuthChanged, runtimeDir,
+    getOrg, withConn, orgType, metadataTypes, describeSObject, describeGlobal, clearDescribes, cachedImpact: impactCache.read,
+    clearImpact, traceFor, invalidate, refreshIfAuthChanged, runtimeDir,
     cachedOrgs: () => [...orgs.keys()],
     forgetOrg: key => { orgs.delete(key); },
     cachedType: username => cachedTypes[username],

@@ -3,7 +3,7 @@ import test from "node:test";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
-  formatMetadataTypes, formatMetadataList, flattenRecord, toCsv, filterLog, formatLog, formatLogList, compactDescribe, compactQuery, formatApex, formatDeploy, formatTests, stripAttributes, summarizeDeploy, summarizeTests, summarizeRetrieve, formatRetrieve, formatTracking
+  formatRecord, formatMetadataTypes, formatMetadataList, flattenRecord, toCsv, filterLog, formatLog, formatLogList, compactDescribe, compactQuery, formatApex, formatDeploy, formatTests, stripAttributes, summarizeDeploy, summarizeTests, summarizeRetrieve, formatRetrieve, formatTracking
 } from "../src/format.mjs";
 
 test("compactQuery strips attributes at every depth", () => {
@@ -254,4 +254,34 @@ test("sync summaries omit empty or absent run IDs", () => {
     });
     assert.equal(formatTests(summary, "dev"), "Tests Passed on dev: 1 ran, 1 passed, 0 failed in 12 ms");
   }
+});
+
+test("record text aligns labeled fields, truncates values and explains omissions and history", () => {
+  const date = "2026-11-27T14:02:11.000Z";
+  const by = { id: "005000000000001AAA", name: "Jane Doe", userType: "Standard", profile: "Admin", kind: "person" };
+  const result = {
+    sobject: "Account", id: "001000000000001AAA", name: "Acme",
+    modified: { date, by },
+    fields: [
+      { name: "Name", label: "Name", type: "string", value: "Acme" },
+      { name: "OwnerId", label: "Owner ID", type: "reference", value: by.id, ref: { sobject: "User", name: by.name } },
+      { name: "Notes__c", label: "Notes", type: "textarea", value: "a".repeat(201) },
+      { name: "Unset__c", label: "Unset", type: "string", value: null }
+    ],
+    hidden: { null: 1, noAccess: 2 },
+    history: {
+      status: "ok", object: "AccountHistory", trackedFields: ["Status__c"], limit: 10, sameSecondChanges: 1,
+      rows: [{ field: "Status__c", label: "Status", oldValue: "New", newValue: "Open", date, by }]
+    },
+    warnings: []
+  };
+  assert.equal(formatRecord(result), [
+    'Account 001000000000001AAA "Acme"   modified 2026-11-27 14:02:11 by Jane Doe [person: Standard, Admin]',
+    "  Name (Name):        Acme",
+    "  Owner ID (OwnerId): 005000000000001AAA → Jane Doe (User)",
+    `  Notes (Notes__c):   ${"a".repeat(200)}…(201 chars)`,
+    "  (1 null fields hidden; --all-fields to show. 2 custom fields not visible to you)",
+    "History (AccountHistory, tracked: Status__c; 1 of 10):",
+    "  2026-11-27 14:02:11  Status (Status__c)  New → Open  by Jane Doe"
+  ].join("\n"));
 });

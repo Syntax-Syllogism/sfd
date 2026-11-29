@@ -10,6 +10,8 @@ import query from "./query.mjs";
 import apex from "./apex.mjs";
 import rest from "./rest.mjs";
 import describe from "./describe.mjs";
+import impact from "./impact.mjs";
+import record from "./record.mjs";
 import listMetadataTypes from "./list-metadata-types.mjs";
 import listMetadata from "./list-metadata.mjs";
 import deploy from "./deploy.mjs";
@@ -20,5 +22,5 @@ import logGet from "./log-get.mjs";
 import test from "./test.mjs";
 
 /** @type {readonly import("../types.js").BuiltinOp[]} */
-export const ops = Object.freeze([ping, status, reload, org, orgList, query, apex, rest, describe,
+export const ops = Object.freeze([ping, status, reload, org, orgList, query, apex, rest, describe, record, impact,
   listMetadataTypes, listMetadata, deploy, retrieve, tracking, logs, logGet, test]);

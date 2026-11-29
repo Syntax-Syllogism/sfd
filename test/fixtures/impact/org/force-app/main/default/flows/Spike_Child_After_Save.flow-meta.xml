@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <decisions>
+        <name>Is_Closed</name><label>Is Closed</label><locationX>176</locationX><locationY>287</locationY>
+        <defaultConnectorLabel>Default</defaultConnectorLabel>
+        <rules>
+            <name>Closed</name><conditionLogic>and</conditionLogic>
+            <conditions><leftValueReference>$Record.Status__c</leftValueReference><operator>EqualTo</operator><rightValue><stringValue>Closed</stringValue></rightValue></conditions>
+            <connector><targetReference>Update_Parent</targetReference></connector>
+            <label>Closed</label>
+        </rules>
+    </decisions>
+    <environments>Default</environments>
+    <formulas><name>PriorStatus</name><dataType>String</dataType><expression>{!$Record__Prior.Status__c}</expression></formulas>
+    <interviewLabel>Spike After {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Spike Child After Save</label>
+    <processType>AutoLaunchedFlow</processType>
+    <recordUpdates>
+        <name>Update_Parent</name><label>Update Parent</label><locationX>50</locationX><locationY>395</locationY>
+        <filterLogic>and</filterLogic>
+        <filters><field>Id</field><operator>EqualTo</operator><value><elementReference>$Record.Parent__c</elementReference></value></filters>
+        <inputAssignments><field>Last_Status__c</field><value><elementReference>PriorStatus</elementReference></value></inputAssignments>
+        <object>Spike_Parent__c</object>
+    </recordUpdates>
+    <recordUpdates>
+        <name>Touch_Siblings</name><label>Touch Siblings</label><locationX>300</locationX><locationY>395</locationY>
+        <filterLogic>and</filterLogic>
+        <filters><field>Parent__c</field><operator>EqualTo</operator><value><elementReference>$Record.Parent__c</elementReference></value></filters>
+        <inputAssignments><field>Reason__c</field><value><stringValue>sibling closed</stringValue></value></inputAssignments>
+        <object>Spike_Child__c</object>
+    </recordUpdates>
+    <start>
+        <locationX>50</locationX><locationY>0</locationY>
+        <connector><targetReference>Is_Closed</targetReference></connector>
+
+        <filterLogic>and</filterLogic>
+        <filters><field>Status__c</field><operator>IsChanged</operator><value><booleanValue>true</booleanValue></value></filters>
+        <object>Spike_Child__c</object>
+        <recordTriggerType>Update</recordTriggerType>
+        <scheduledPaths>
+            <name>Async_Path</name><connector><targetReference>Touch_Siblings</targetReference></connector>
+            <pathType>AsyncAfterCommit</pathType>
+        </scheduledPaths>
+        <triggerType>RecordAfterSave</triggerType>
+    </start>
+    <status>Active</status>
+    <triggerOrder>20</triggerOrder>
+</Flow>

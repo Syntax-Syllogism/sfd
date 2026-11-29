@@ -5,6 +5,64 @@ import { relative, resolve } from "node:path";
 /** @type {(x: any) => any[]} */
 export const asArray = x => (x === undefined || x === null ? [] : Array.isArray(x) ? x : [x]);
 
+/** @param {import("./impact/model.js").ImpactResult} result @param {number} [now] */
+export function formatImpact(result, now = Date.now()) {
+  const { target, op, cached, fetchedAt, coverage } = result;
+  const minutes = Math.max(0, Math.floor((now - Date.parse(fetchedAt)) / 60_000));
+  const lines = [`${target.object}${target.field ? `.${target.field}` : ""} (${op})${cached ? `   cached ${minutes ? `${minutes}m ago` : "just now"}` : ""}`];
+  let deleteHeading = false;
+  for (const phase of result.phases) {
+    if (!phase.inspected || (!phase.items.length && (!target.field || (op === "all" && phase.group === "delete")))) continue;
+    if (!deleteHeading && op === "all" && phase.group === "delete") {
+      lines.push("On delete");
+      deleteHeading = true;
+    }
+    const heading = `${String(phase.number).padStart(2)} ${phase.label}`;
+    if (!phase.items.length) {
+      lines.push(`${heading}   none`);
+      continue;
+    }
+    lines.push(heading + (phase.unordered ? "   (order not guaranteed)" : ""));
+    for (const entry of phase.items) {
+      const mark = entry.access === "write" ? "W" : entry.access === "read" ? "R" : "·";
+      const prefix = mark + (entry.confidence === "possible" ? "?" : "");
+      const name = entry.namespace && !entry.name.startsWith(`${entry.namespace}__`) && !entry.name.includes(".")
+        ? `${entry.namespace}.${entry.name}` : entry.name;
+      const trigger = entry.type === "ApexTrigger" ? entry.operations?.map(op =>
+        `${phase.id.startsWith("before") ? "before" : "after"} ${op}`).join(", ") : undefined;
+      const detail = [entry.active ? "" : "inactive", entry.order === undefined ? "" : `order ${entry.order}`, trigger, entry.detail]
+        .filter(Boolean).join("   ");
+      lines.push(`     ${prefix.padEnd(2)} ${name}${detail ? `   ${detail}` : ""}`);
+    }
+  }
+  if (result.apex.length) lines.push(`Apex referencing field: ${result.apex.map(entry =>
+    `${entry.namespace ? `${entry.namespace}.` : ""}${entry.name}${entry.confidence === "possible" ? "?" : ""}`).join(", ")}`);
+  if (result.agentforce?.length) lines.push(`Agentforce actions: ${result.agentforce.map(entry => {
+    const action = entry.namespace ? `${entry.namespace}.${entry.action}` : entry.action;
+    const topics = entry.topics.length ? ` [${entry.topics.join(", ")}]` : "";
+    return `${action} → ${entry.targetType} ${entry.target}${topics}`;
+  }).join("; ")}`);
+  const other = Object.entries(result.other).map(([type, names]) => {
+    const label = { LightningComponentBundle: "LWC bundle", AuraDefinitionBundle: "Aura bundle" }[type] ?? type;
+    return `${names.length} ${label}${names.length === 1 ? "" : "s"}`;
+  });
+  if (other.length) lines.push(`Also referenced by: ${other.join(", ")}`);
+  if (!["ok", "object target"].includes(coverage.dependencyApi)) lines.push(`Dependency API: ${coverage.dependencyApi}`);
+  if (coverage.agentforce && !["ok", "skipped"].includes(coverage.agentforce)) lines.push(`Agentforce coverage: ${coverage.agentforce}`);
+  if (coverage.flowsListedOnly) lines.push(`Flow or process metadata unavailable: ${coverage.flowsListedOnly}`);
+  if (target.field) lines.push(`Cross-object coverage: ${coverage.crossObject}`);
+  for (const note of coverage.notes) lines.push(`Note: ${note}`);
+  /** @type {Record<string, string>} */
+  const labels = {
+    "duplicate-rules": "duplicate rules",
+    "assignment-autoresponse-workflow": "assignment/auto-response/workflow rules",
+    "escalation-rules": "escalation rules", "entitlement-rules": "entitlement rules",
+    "approval-processes": "approvals", reports: "reports", agentforce: "Agentforce actions"
+  };
+  lines.push(`Not inspected: ${coverage.notInspected.map(id => labels[id] ?? id).join(", ")}`);
+  return lines.join("\n");
+}
+
 /**
  * @param {any} value
  * @returns {any}
@@ -75,6 +133,63 @@ export function compactDescribe(d) {
     }),
     childRelationships: d.childRelationships.filter((/** @type {any} */ c) => c.relationshipName).map((/** @type {any} */ c) => `${c.relationshipName} (${c.childSObject}.${c.field})`)
   };
+}
+
+/** @param {unknown} value */
+function recordValue(value) {
+  if (value == null) return "null";
+  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  return (text.length > 200 ? `${text.slice(0, 200)}…(${text.length} chars)` : text).replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+}
+
+/** @param {string | null} value */
+const recordDate = value => value?.slice(0, 19).replace("T", " ") ?? "unknown date";
+
+/**
+ * @param {import("./record.js").RecordResult} result
+ * @param {{ allFields?: boolean }} [options]
+ */
+export function formatRecord(result, { allFields = false } = {}) {
+  const { sobject, id, name, fields, modified, hidden, history } = result;
+  const { by } = modified;
+  const facts = [by.userType, by.profile].filter(Boolean).join(", ");
+  const modifier = `${by.name ?? by.id ?? "unknown"} [${by.kind}${facts ? `: ${facts}` : ""}]`;
+  const lines = [`${sobject} ${id}${name == null ? "" : ` ${JSON.stringify(recordValue(name))}`}   modified ${recordDate(modified.date)} by ${modifier}`];
+  const visibleFields = fields.filter(field => allFields || field.value != null);
+  const fieldNames = visibleFields.map(field => `${field.label} (${field.name}):`);
+  const width = Math.min(42, Math.max(0, ...fieldNames.map(label => label.length)));
+  const sizeField = sobject === "ContentVersion" ? "ContentSize" : ["Attachment", "Document"].includes(sobject) ? "BodyLength" : undefined;
+  const binarySize = fields.find(field => field.name === sizeField)?.value;
+  for (const [index, { type, value, ref }] of visibleFields.entries()) {
+    let display = recordValue(value);
+    if (ref) display += ` → ${recordValue(ref.name)} (${ref.sobject})`;
+    if (type === "base64" && value != null) display = `<binary${typeof binarySize === "number" ? `, ${binarySize} bytes` : ""}>  ${value}`;
+    lines.push(`  ${fieldNames[index].padEnd(width)} ${display}`);
+  }
+  const counts = [];
+  if (!allFields && hidden.null) counts.push(`${hidden.null} null fields hidden; --all-fields to show`);
+  if (hidden.noAccess) counts.push(`${hidden.noAccess} custom fields not visible to you`);
+  if (counts.length) lines.push(`  (${counts.join(". ")})`);
+
+  if (history.status === "not-tracked") {
+    lines.push(`History: not tracked for ${sobject}${history.reason === "no-tracked-fields" ? " (no tracked fields)" : ""}`);
+  } else if (history.status === "empty" || history.status === "ok") {
+    const tracked = history.trackedFields.length ? `, tracked: ${history.trackedFields.join(", ")}` : "";
+    lines.push(`History (${history.object}${tracked}; ${history.rows.length} of ${history.limit}):`);
+    if (!history.rows.length) lines.push("  No history rows.");
+    for (const row of history.rows) {
+      const label = row.label === row.field || row.field === "created" ? row.label : `${row.label} (${row.field})`;
+      const change = row.field === "created" ? "" : `  ${recordValue(row.oldValue)} → ${recordValue(row.newValue)}`;
+      lines.push(`  ${recordDate(row.date)}  ${label}${change}  by ${row.by.name ?? row.by.id ?? "unknown"}`);
+    }
+    if (history.sameSecondChanges > 1) {
+      lines.push(`  ${history.sameSecondChanges} changes share the latest second. Automation may have set some fields. Run: sfd impact ${sobject}`);
+    }
+  } else if (history.reason === "unavailable") {
+    lines.push(`History: unavailable for ${sobject}`);
+  }
+  for (const warning of result.warnings) lines.push(`Warning: ${warning}`);
+  return lines.join("\n");
 }
 
 /** @param {any} d */

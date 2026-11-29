@@ -669,3 +669,77 @@ test("rest prints nothing for an empty body and keeps non-empty bodies", () => {
     assert.deepEqual(JSON.parse(sfd(["rest", "/full", "-X", method, "--json"]).stdout), { status: 0, result: { method, url: "/full" } });
   }
 });
+
+test("record parses its flags, preserves nulls in JSON and validates usage", () => {
+  const id = "001000000000001AAA";
+  const defaults = sfd(["record", id, "--json"]);
+  assert.equal(defaults.status, 0, defaults.stderr || defaults.stdout);
+  const payload = JSON.parse(defaults.stdout).result;
+  assert.equal(payload.id, id);
+  assert.equal(payload.history.limit, 10);
+  assert.equal(payload.fields[0].value, null);
+
+  const capped = sfd(["record", id, "--history", "201", "--all-fields", "-o", "target", "--json"]);
+  assert.equal(capped.status, 0, capped.stderr || capped.stdout);
+  const result = JSON.parse(capped.stdout).result;
+  assert.equal(result.history.limit, 200);
+  assert.equal(result.allFields, true);
+  assert.equal(result.org, "target");
+
+  const skipped = sfd(["record", id, "--history", "3", "--no-history", "--json"]);
+  assert.equal(skipped.status, 0, skipped.stderr || skipped.stdout);
+  assert.equal(JSON.parse(skipped.stdout).result.history.limit, 0);
+  assert.doesNotMatch(sfd(["record", id, "--no-history"]).stdout, /History/);
+  assert.match(sfd(["record", id, "--all-fields"]).stdout, /Unset \(Unset__c\): null/);
+  assert.match(sfd(["help", "record"]).stdout, /Record inspection/);
+
+  const missing = sfd(["record"]);
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /record needs a record Id/);
+  const invalid = sfd(["record", id, "--history", "10.5"]);
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /--history must be a nonnegative integer/);
+});
+
+test("impact validates targets and DML and sends flags to the daemon", () => {
+  for (const args of [[], ["A.B.C"], ["Account", "Industry"], ["Account", "--op", "upsert"], ["Unknown"]]) {
+    const result = sfd(["impact", ...args]);
+    assert.equal(result.status, 2, result.stderr || result.stdout);
+    assert.match(result.stderr, /target|--op|Unknown object/, JSON.stringify({ args, status: result.status, stdout: result.stdout }));
+  }
+  const json = sfd(["impact", "Account.Industry", "--op", "update", "--inactive", "--fresh", "-o", "target", "--json"]);
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(json.stderr, "");
+  const { result } = JSON.parse(json.stdout);
+  assert.deepEqual(result.target, { object: "Account", field: "Industry" });
+  assert.equal(result.op, "update");
+  assert.equal(result.org, "target");
+  assert.equal(result.inactive, true);
+  assert.equal(result.fresh, true);
+  assert.deepEqual(result.warnings, ["Flow Test: metadata unavailable"]);
+  const text = sfd(["impact", "Account"]);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^Account \(all\)/);
+  assert.equal(text.stderr, "warning: Flow Test: metadata unavailable\n");
+  assert.match(sfd(["help", "impact"]).stdout, /Inspect save automation/);
+});
+
+test("impact CLI routes graph output and validates the format flag", () => {
+  for (const [flags, message] of [
+    [["--graph"], /--graph/],
+    [["--graph", "svg"], /--graph must be mermaid or dot/],
+    [["--graph", "dot", "--json"], /--graph and --json cannot be combined/]
+  ]) {
+    const result = sfd(["impact", "Account", ...flags]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, message);
+  }
+  for (const [format, header] of [["dot", /^digraph impact \{/], ["mermaid", /^flowchart LR/]]) {
+    const result = sfd(["impact", "Account", "--graph", format]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, header);
+    assert.ok(result.stdout.includes(`Fixture format ${format}`));
+    assert.equal(result.stderr, "warning: Flow Test: metadata unavailable\n");
+  }
+  assert.match(sfd(["impact", "--help"]).stdout, /--graph mermaid\|dot/);
+});

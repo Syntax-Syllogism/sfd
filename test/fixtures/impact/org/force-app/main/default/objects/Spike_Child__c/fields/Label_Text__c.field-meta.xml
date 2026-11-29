@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Label_Text__c</fullName>
+    <label>Label Text</label><type>Text</type><formula>"Status__c is " &amp; Reason__c /* Status__c */</formula><formulaTreatBlanksAs>BlankAsZero</formulaTreatBlanksAs>
+</CustomField>

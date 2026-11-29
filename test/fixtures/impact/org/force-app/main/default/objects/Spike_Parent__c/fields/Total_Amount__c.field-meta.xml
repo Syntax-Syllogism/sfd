@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Total_Amount__c</fullName>
+    <label>Total Amount</label><type>Summary</type><summarizedField>Spike_Child__c.Amount__c</summarizedField><summaryForeignKey>Spike_Child__c.Parent__c</summaryForeignKey><summaryOperation>sum</summaryOperation>
+</CustomField>

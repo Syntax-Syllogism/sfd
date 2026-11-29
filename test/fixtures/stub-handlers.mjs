@@ -26,6 +26,25 @@ export function createHandlers(root, { supervisor } = {}) {
     status: async () => ({ pid: process.pid, uptimeSeconds: 0, orgs: [] }),
     reload: async () => ({ reloaded: true }),
     describe: async ({ sobject, raw }) => ({ name: sobject, fields: [], ...(raw ? { full: true } : {}) }),
+    impact: async ({ target, dml, org, inactive, fresh, graph }) => {
+      const [object, field] = target.split(".");
+      if (object === "Unknown") throw Object.assign(new Error("Unknown object: Unknown."), { name: "UsageError" });
+      return {
+        target: { object, field }, op: dml ?? "all", org, inactive, fresh, cached: false, phases: [], apex: [], other: {},
+        coverage: { dependencyApi: "ok", crossObject: "partial", notes: [], notInspected: [] }, warnings: ["Flow Test: metadata unavailable"],
+        ...(graph && { graph: {
+          nodes: [{ id: "target", label: target }], edges: [], coverage: [`Fixture format ${graph}`]
+        } })
+      };
+    },
+    record: async ({ id, org, allFields, history }) => ({
+      id, org, allFields, sobject: "Account", name: "Acme",
+      modified: { date: null, by: { kind: "unknown" } },
+      fields: [{ name: "Unset__c", label: "Unset", type: "string", value: null }],
+      hidden: { null: 1, noAccess: 0 },
+      history: { status: history ? "empty" : "skipped", object: "AccountHistory", trackedFields: [], limit: history, rows: [], sameSecondChanges: 0 },
+      warnings: []
+    }),
     query: async ({ org, q, limit, raw }) => {
       if (q === "inspect-limit") return { totalSize: 1, done: true, records: [{ limit: limit ?? null }] };
       if (q === "bad") throw Object.assign(new Error("Invalid field"), { name: "INVALID_FIELD", errorCode: "INVALID_FIELD" });

@@ -37,6 +37,22 @@ export const COMMANDS = [
     "agentGroup": "describe"
   },
   {
+    "name": "impact",
+    "args": "<Object>[.<Field>]",
+    "summary": "What a save sets off: flows, triggers, validation rules, formulas and roll-ups, in run order. --op insert|update|delete, --inactive, --fresh, --graph mermaid|dot",
+    "agentTip": "<Object.Field>: flows/triggers/VRs/roll-ups a save sets off, in order",
+    "docs": [{ "file": "impact.md" }],
+    "agentGroup": "describe"
+  },
+  {
+    "name": "record",
+    "args": "<id>",
+    "summary": "Show a record's fields, lookup names, recent field history and last modifier. --all-fields, --history <n>, --no-history",
+    "agentTip": "<id>: all fields, lookup names, field history, last modifier",
+    "docs": [{ "file": "record.md" }],
+    "agentGroup": "describe"
+  },
+  {
     "name": "list-metadata-types",
     "args": "",
     "summary": "List supported metadata types (cached per org and API version)",

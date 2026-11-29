@@ -4,11 +4,14 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { call, isRunning, startDaemon, DaemonError, VERSION } from "../src/client.mjs";
 import { findProjectDir, resolveTargetOrg } from "../src/project.mjs";
-import { formatMetadataTypes, formatMetadataList, formatOrgList, formatApex, formatLog, formatLogList, formatDeploy, formatTests, formatRetrieve, formatTracking, toCsv } from "../src/format.mjs";
+import { formatImpact, formatRecord, formatMetadataTypes, formatMetadataList, formatOrgList, formatApex, formatLog, formatLogList, formatDeploy, formatTests, formatRetrieve, formatTracking, toCsv } from "../src/format.mjs";
 import { paths, RuntimeDirError } from "../src/paths.mjs";
 import { COMMANDS, DEFAULT_QUERY_LIMIT, DISCOVER_ARGS, commandHelp, commandUsage } from "../src/commands.mjs";
 import { helpUsageError, renderCommandManual, renderGuide, renderHelpIndex } from "../src/help-topics.mjs";
 import { snippet, upsertSnippet } from "../src/snippet.mjs";
+import { isDml, parseTarget } from "../src/impact/target.mjs";
+import { isGraphFormat } from "../src/impact/graph.mjs";
+import { renderImpactGraph } from "../src/impact/graph-render.mjs";
 import { UsageError } from "../src/usage-error.mjs";
 import { synchronousTestError } from "../src/test-options.mjs";
 
@@ -63,6 +66,13 @@ const options = {
   count: { type: "string" },
   limit: { type: "string" },
   "no-limit": { type: "boolean" },
+  op: { type: "string" },
+  inactive: { type: "boolean" },
+  graph: { type: "string" },
+  fresh: { type: "boolean" },
+  "all-fields": { type: "boolean" },
+  history: { type: "string" },
+  "no-history": { type: "boolean" },
   user: { type: "string" },
   file: { type: "string", short: "f" },
   method: { type: "string", short: "X" },
@@ -235,6 +245,7 @@ async function run(argv) {
   }
   if (values.help || !command) { print(USAGE); return 0; }
 
+  if (values.graph !== undefined && command !== "impact") throw new UsageError("--graph requires impact.");
   if (values["sf-json"]) {
     const key = command === "org" && rest[0] === "list" ? "org list" : command;
     if (!SF_JSON_COMMANDS.has(key) || values.csv || values.json || values.limit !== undefined) throw new UsageError("--sf-json requires query, describe, apex, org or org list, without --csv, --json or --limit.");
@@ -371,6 +382,26 @@ async function run(argv) {
       req = { org: org(), sobject: rest[0], tooling: values.tooling, raw: values.raw || values["sf-json"] };
       break;
     }
+    case "impact": {
+      if (rest.length !== 1) throw new UsageError("impact needs exactly one target (Object or Object.Field).");
+      parseTarget(rest[0]);
+      if (values.op !== undefined && !isDml(values.op)) throw new UsageError("--op must be insert, update or delete.");
+      const graph = values.graph;
+      if (graph !== undefined && !isGraphFormat(graph)) throw new UsageError("--graph must be mermaid or dot.");
+      if (graph && values.json) throw new UsageError("--graph and --json cannot be combined.");
+      req = { org: org(), target: rest[0], dml: values.op, inactive: values.inactive, fresh: values.fresh, graph };
+      render = graph ? result => renderImpactGraph(result.graph, graph) : formatImpact;
+      break;
+    }
+    case "record": {
+      if (rest.length !== 1) throw new UsageError(rest.length ? "record needs exactly one record Id." : "record needs a record Id.");
+      const historyFlag = values["no-history"] ? "0" : values.history ?? "10";
+      const history = Number(historyFlag);
+      if (!/^[0-9]+$/.test(historyFlag) || !Number.isSafeInteger(history)) throw new UsageError("--history must be a nonnegative integer.");
+      req = { org: org(), id: rest[0], allFields: values["all-fields"], history: Math.min(history, 200) };
+      render = result => formatRecord(result, { allFields: values["all-fields"] });
+      break;
+    }
     case "list-metadata-types":
       command = "listMetadataTypes";
       req = { org: org() };
@@ -489,6 +520,7 @@ async function run(argv) {
   if (command === "rest" && res.result === null) return okStatus(command, res.result);
   const output = render(res.result);
   if (command !== "query" || !values.csv || output) print(output);
+  if (command === "impact") for (const warning of res.result.warnings) process.stderr.write(`warning: ${warning}\n`);
   if (command === "query" && res.result.truncated) {
     const { totalSize, records } = res.result;
     const hint = values.limit === undefined ? "use --no-limit for all rows, or narrow the query" : "raise --limit or narrow the query";

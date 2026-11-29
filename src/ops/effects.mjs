@@ -25,7 +25,7 @@ export function restEffects(args = {}) {
 /** @type {Readonly<Record<string, EffectsFn>>} */
 export const EFFECTS = Object.freeze({
   ping: read, status: read, reload: read, org: read, orgList: read,
-  query: read, apex: orgWrite, rest: restEffects, describe: read,
+  query: read, apex: orgWrite, rest: restEffects, describe: read, record: read, impact: read,
   listMetadataTypes: read, listMetadata: read,
   deploy: orgWrite, retrieve: localWrite, tracking: read,
   logs: read, logGet: read, test: read

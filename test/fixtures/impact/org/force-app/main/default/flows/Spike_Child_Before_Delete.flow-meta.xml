@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <environments>Default</environments>
+    <interviewLabel>Spike Delete {!$Flow.CurrentDateTime}</interviewLabel>
+    <label>Spike Child Before Delete</label>
+    <processType>AutoLaunchedFlow</processType>
+    <recordUpdates>
+        <name>Mark_Parent</name><label>Mark Parent</label><locationX>176</locationX><locationY>287</locationY>
+        <filterLogic>and</filterLogic>
+        <filters><field>Id</field><operator>EqualTo</operator><value><elementReference>$Record.Parent__c</elementReference></value></filters>
+        <inputAssignments><field>Last_Status__c</field><value><stringValue>Child deleted</stringValue></value></inputAssignments>
+        <object>Spike_Parent__c</object>
+    </recordUpdates>
+    <start>
+        <locationX>50</locationX><locationY>0</locationY>
+        <connector><targetReference>Mark_Parent</targetReference></connector>
+        <object>Spike_Child__c</object>
+        <recordTriggerType>Delete</recordTriggerType>
+        <triggerType>RecordBeforeDelete</triggerType>
+    </start>
+    <status>Active</status>
+</Flow>
