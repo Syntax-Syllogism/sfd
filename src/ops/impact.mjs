@@ -47,7 +47,7 @@ async function resolveTarget({ session, conn }, source, alias, input) {
   return { target, entity, fieldId, fields, describe };
 }
 
-/** @typedef {Collection & { direct: Awaited<ReturnType<typeof dependencies>>, targetId?: string }} ImpactCollection */
+/** @typedef {Collection & { direct: Awaited<ReturnType<typeof dependencies>>, targetId?: string, transient?: boolean }} ImpactCollection */
 
 /** @param {Context} ctx @param {string | undefined} alias @param {string} api @param {ReturnType<typeof parseTarget>} input @param {boolean} inactive @returns {Promise<ImpactCollection>} */
 async function collect(ctx, alias, api, input, inactive) {
@@ -60,8 +60,11 @@ async function collect(ctx, alias, api, input, inactive) {
   const dependency = dependencies(source, report, target, entity, fieldId);
   const rows = dependency.then(result => result.rows);
   const processKey = JSON.stringify([api, "processes", inactive]);
-  const processes = ctx.session.cachedImpact(alias, processKey, () => readProcesses(source, inactive))
-    .then(({ value }) => processFindings(target, report, value));
+  const processes = ctx.session.cachedImpact(alias, processKey, () => readProcesses(source, inactive), value => !value.report.transient)
+    .then(({ value }) => {
+      report.transient ||= value.report.transient;
+      return processFindings(target, report, value);
+    });
   const flows = recordFlows(source, report, target, entity, inactive, rows,
     target.custom ? related.then(described => described?.childRelationships ?? []) : Promise.resolve([]));
   const findings = (await finish([
@@ -102,6 +105,7 @@ async function collect(ctx, alias, api, input, inactive) {
   const agentforce = await agentforceActions(source, report, agentforceApex, (await flows).agentforceFlows);
   return {
     target, findings, apex, agentforce: agentforce.actions, other, warnings: [...new Set(report.warnings)].sort(), direct: result,
+    transient: report.transient,
     targetId: target.field ? fieldId : entity.DurableId,
     coverage: {
       dependencyApi: result.coverage, apexReferences: apexCoverage, agentforce: agentforce.coverage, truncated: result.truncated,
@@ -115,6 +119,7 @@ async function collect(ctx, alias, api, input, inactive) {
 /** @type {import("../types.js").BuiltinOp<import("../types.js").ImpactArgs>} */
 export default {
   name: "impact", effects: EFFECTS.impact, retry: "safe", policy: true, project: false,
+  backoff: false, // impactSource backs off each API call.
   async run(ctx, { target, org, dml, inactive = false, fresh = false, graph }) {
     const input = parseTarget(target);
     if (dml !== undefined && !isDml(dml)) throw new UsageError("--op must be insert, update or delete.");
@@ -122,8 +127,9 @@ export default {
     const api = ctx.conn.getApiVersion();
     if (fresh) ctx.session.clearImpact(org);
     const key = [api, input.object.toLowerCase(), input.field?.toLowerCase(), inactive];
-    const { value, cached, fetchedAt } = await ctx.session.cachedImpact(org, JSON.stringify(key), () => collect(ctx, org, api, input, inactive));
-    const { findings, coverage, direct, targetId, ...data } = value;
+    const { value, cached, fetchedAt } = await ctx.session.cachedImpact(org, JSON.stringify(key),
+      () => collect(ctx, org, api, input, inactive), collected => !collected.transient);
+    const { findings, coverage, direct, targetId, transient, ...data } = value;
     const op = dml ?? "all";
     const phases = phasesFor(findings, op);
     const flowsListedOnly = new Set(phases.flatMap(phase => phase.items)
@@ -132,13 +138,15 @@ export default {
     /** @type {import("../impact/model.js").ImpactResult} */
     const result = { ...data, op, phases, coverage: { ...coverage, flowsListedOnly }, cached, fetchedAt };
     if (graph) {
-      const { value: second } = await ctx.session.cachedImpact(org, JSON.stringify([...key, fetchedAt, "graph"]), async () => {
+      const readGraph = async () => {
         /** @type {import("../impact/source.mjs").Report} */
         const report = { warnings: [], notes: [] };
         const { ids, missingIds } = graphSeeds(findings, direct.rows);
         const page = await secondHopDependencies(impactSource(ctx.conn), report, ids);
-        return { ...page, missingIds, warnings: report.warnings };
-      });
+        return { ...page, missingIds, warnings: report.warnings, transient: report.transient };
+      };
+      const second = transient ? await readGraph() : (await ctx.session.cachedImpact(org,
+        JSON.stringify([...key, fetchedAt, "graph"]), readGraph, page => !page.transient)).value;
       result.graph = buildGraph(data.target, targetId, findings, direct, second, op);
       result.warnings = [...new Set([...result.warnings, ...second.warnings])].sort();
       result.coverage.truncated ||= second.truncated;

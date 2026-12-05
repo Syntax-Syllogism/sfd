@@ -4,6 +4,7 @@ import { formatImpact } from "../src/format.mjs";
 import { createImpactCache, IMPACT_TTL } from "../src/impact/cache.mjs";
 import { renderImpactGraph } from "../src/impact/graph-render.mjs";
 import { to18 } from "../src/impact/target.mjs";
+import impact from "../src/ops/impact.mjs";
 import { impactFixture } from "./fixtures/sf-modules.mjs";
 
 const items = (result, phase, group = "save") => result.phases.find(entry => entry.id === phase && entry.group === group)?.items ?? [];
@@ -315,6 +316,59 @@ test("an expired session during an optional read is refreshed before caching", a
   assert.ok(items(result, "validation").some(item => item.name === "Reason_Required"));
   assert.equal((await request(f)).cached, true);
   assert.equal(f.impact.peak, 4);
+});
+
+test("impact discards reports with exhausted limit retries and keeps permanent warnings", async () => {
+  assert.equal(impact.backoff, false);
+  for (const errorCode of ["REQUEST_LIMIT_EXCEEDED", "INVALID_TYPE"]) {
+    const f = impactFixture();
+    const query = f.conn.tooling.query;
+    const transient = errorCode === "REQUEST_LIMIT_EXCEEDED";
+    let attempts = 0;
+    f.conn.tooling.query = async soql => {
+      if (soql.includes("FROM ApexTrigger") && ++attempts <= (transient ? 3 : 1)) {
+        throw Object.assign(new Error("trigger read failed"), { errorCode });
+      }
+      return query(soql);
+    };
+    const first = await request(f);
+    assert.ok(first.warnings.some(warning => warning.includes("trigger read failed")));
+    assert.equal(first.transient, undefined);
+    const second = await request(f);
+    assert.equal(second.cached, !transient);
+    assert.equal(second.warnings.some(warning => warning.includes("trigger read failed")), !transient);
+    assert.equal(attempts, transient ? 4 : 1);
+  }
+});
+
+test("transient Process Builder and graph reads are retried independently", async () => {
+  const f = impactFixture();
+  const query = f.conn.query;
+  const toolingQuery = f.conn.tooling.query;
+  let processReads = 0;
+  let graphReads = 0;
+  f.conn.query = async soql => {
+    if (soql.includes("ProcessType = 'Workflow'") && ++processReads === 1) {
+      throw Object.assign(new Error("Process Builder network failure"), { code: "ECONNRESET" });
+    }
+    return query(soql);
+  };
+  f.conn.tooling.query = async soql => {
+    if (soql.includes("RefMetadataComponentId IN") && ++graphReads <= 2) throw new Error("Request Timeout");
+    return toolingQuery(soql);
+  };
+  const options = { graph: "dot" };
+  const partial = await request(f, undefined, options);
+  assert.ok(partial.warnings.some(warning => warning.includes("network failure")));
+  const graphPartial = await request(f, undefined, options);
+  assert.equal(graphPartial.cached, false);
+  assert.ok(graphPartial.warnings.some(warning => warning.includes("Request Timeout")));
+  const recovered = await request(f, undefined, options);
+  assert.equal(recovered.cached, true);
+  assert.ok(!recovered.warnings.some(warning => /network failure|Request Timeout/.test(warning)));
+  await request(f, undefined, options);
+  assert.equal(processReads, 2);
+  assert.equal(graphReads, 3);
 });
 
 test("cache coalesces in-flight reads, expires with the clock and evicts rejections", async () => {

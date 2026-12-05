@@ -24,9 +24,15 @@ try {
 } catch (e) { problems = [errorEnvelope(e).message]; }
 /** @param {any} message */
 const send = message => { if (process.connected) process.send?.(message); };
+/** @param {string} username */
+function clearConnections(username) {
+  for (const key of connections.keys()) if (key.startsWith(`${username}|`)) connections.delete(key);
+}
+
 /** @param {any} org */
 async function connection(org) {
-  if (!connections.has(org.username)) {
+  const key = `${org.username}|${org.apiVersion ?? ""}`;
+  if (!connections.has(key)) {
     const pending = (async () => {
       let core;
       try { core = req("@salesforce/core"); }
@@ -34,14 +40,14 @@ async function connection(org) {
         throw Object.assign(new Error("Cannot load the plugin's @salesforce/core"), { code: "missing-salesforce-core", actions: ["Add @salesforce/core to the plugin's dependencies"] });
       }
       const authInfo = await core.AuthInfo.create({ username: org.username });
-      return core.Connection.create({ authInfo });
+      const conn = await core.Connection.create({ authInfo });
+      if (org.apiVersion) conn.setApiVersion(org.apiVersion);
+      return conn;
     })();
-    connections.set(org.username, pending);
-    pending.catch(() => { if (connections.get(org.username) === pending) connections.delete(org.username); });
+    connections.set(key, pending);
+    pending.catch(() => { if (connections.get(key) === pending) connections.delete(key); });
   }
-  const conn = await connections.get(org.username);
-  if (org.apiVersion) conn.setApiVersion(org.apiVersion);
-  return conn;
+  return connections.get(key);
 }
 /** @param {any} msg */
 async function call(msg) {
@@ -89,7 +95,7 @@ async function call(msg) {
       } catch (e) {
         const error = /** @type {any} */ (e);
         if (!["INVALID_SESSION_ID", "INVALID_AUTH_HEADER"].includes(error?.errorCode ?? error?.name)) throw e;
-        if (msg.org) connections.delete(msg.org.username);
+        if (msg.org) clearConnections(msg.org.username);
         if (attempt || (started && op.descriptor.retry !== "safe")) throw e;
       }
     }
@@ -102,7 +108,7 @@ process.on("message", async message => {
   const msg = /** @type {any} */ (message);
   try {
     if (msg.t === "shutdown") process.exit(0);
-    if (msg.t === "auth-changed") { if (msg.username) connections.delete(msg.username); else connections.clear(); return; }
+    if (msg.t === "auth-changed") { if (msg.username) clearConnections(msg.username); else connections.clear(); return; }
     if (msg.t === "abort") { calls.get(msg.id)?.abort(); approvals.get(msg.id)?.reject(new Error("Operation aborted")); return; }
     if (msg.t === "approve") { approvals.get(msg.id)?.resolve(); return; }
     if (msg.t === "reject-plan") { approvals.get(msg.id)?.reject(Object.assign(new Error("Host rejected plan"), { code: "plan-exceeds-effects" })); return; }

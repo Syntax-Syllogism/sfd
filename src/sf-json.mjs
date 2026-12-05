@@ -1,4 +1,5 @@
-export const SF_JSON_COMMANDS = new Set(['query', 'describe', 'apex', 'org', 'org list']);
+export { SF_JSON_COMMANDS } from "./cli/index.mjs";
+
 export const REDACTED_TOKEN = "[REDACTED] Use 'sf org auth show-access-token' to view";
 export const orgWarnings = (/** @type {string} */ command) => [`Secrets are now hidden from 'sf ${command}' command output. Use the 'sf org auth' commands instead. As a temporary workaround, you can set SF_TEMP_SHOW_SECRETS=true to render these secrets. This workaround will be removed in an upcoming release.`];
 /**

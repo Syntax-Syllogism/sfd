@@ -91,6 +91,8 @@ async function waitForSocket(socket, timeoutMs) {
  * @property {boolean} [autoStart]
  * @property {number} [startTimeoutMs]
  * @property {EventListener} [onEvent]
+ * @property {boolean} [health]
+ * @property {number} [defaultWaitMinutes]
  */
 
 // Send one request, starting the daemon if needed and replacing it once on a version mismatch.
@@ -100,7 +102,7 @@ async function waitForSocket(socket, timeoutMs) {
  * @param {CallOptions} [options]
  * @returns {Promise<import("./types.js").OkResponse | import("./types.js").ErrorResponse>}
  */
-export async function call(op, args = {}, { env = process.env, autoStart = true, startTimeoutMs = 30_000, onEvent } = {}) {
+export async function call(op, args = {}, { env = process.env, autoStart = true, startTimeoutMs = 30_000, onEvent, health = false, defaultWaitMinutes = 0 } = {}) {
   const p = paths(env);
   /** @type {Request} */
   const req = { ...args, op, v: PROTOCOL };
@@ -109,8 +111,7 @@ export async function call(op, args = {}, { env = process.env, autoStart = true,
     let res;
     try {
       const configured = Number(env.SFD_TIMEOUT_SECONDS);
-      const health = ["ping", "status", "stop", "reload"].includes(op);
-      const waitMinutes = args.waitMinutes ?? (["deploy", "retrieve"].includes(op) ? 33 : op === "test" ? 60 : 0);
+      const waitMinutes = args.waitMinutes ?? defaultWaitMinutes;
       const timeoutMs = Number.isFinite(configured) && configured > 0
         ? configured * 1000
         : health ? 3000 : Math.max(120_000, waitMinutes * 60_000 + 60_000);
@@ -133,7 +134,7 @@ export async function call(op, args = {}, { env = process.env, autoStart = true,
 /** @param {NodeJS.ProcessEnv} [env] */
 export async function isRunning(env = process.env) {
   try {
-    await call("ping", {}, { env, autoStart: false });
+    await call("ping", {}, { env, autoStart: false, health: true });
     return true;
   } catch (e) {
     if (["ENOENT", "ECONNREFUSED"].includes(e.code)) return false;

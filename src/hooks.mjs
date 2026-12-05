@@ -1,11 +1,12 @@
 import { loadTable } from "./plugin/table-cache.mjs";
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, renameSync, unlinkSync, statSync, constants } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { rewrite } from "./rewrite.mjs";
 import { builtinEffects, loadPolicy, decide, effectiveOrgType } from "./policy.mjs";
 import { UsageError } from "./usage-error.mjs";
+import { runtimeDirPath } from "./paths.mjs";
 
 const USAGE = "Usage: sfd hook claude|codex|gemini|check [--shell posix|powershell] <command>|install|uninstall --agent <agent> [--project] [--no-deny-confirm]";
 
@@ -32,12 +33,12 @@ export function hookShell(agent, env = process.env, platform = process.platform)
 /**
  * @param {import("./rewrite.mjs").PolicyCall[]} calls
  * @param {NodeJS.ProcessEnv} env
- * @param {string} platform
+ * @param {NodeJS.Platform} platform
  */
 function approvalReason(calls, env, platform) {
   try {
     const policy = loadPolicy({ env });
-    const dir = env.SFD_RUNTIME_DIR ?? (platform === "win32" ? join(env.LOCALAPPDATA ?? tmpdir(), "sfd") : join(env.XDG_RUNTIME_DIR ?? tmpdir(), `sfd-${process.getuid?.() ?? "user"}`));
+    const dir = runtimeDirPath(env, platform);
     /** @type {Record<string, any>} */
     let cached = {};
     // Only a missing cache means "no cached types". Any other failure (on Windows, EBUSY/EPERM while
@@ -58,7 +59,7 @@ function approvalReason(calls, env, platform) {
  * @param {string} agent
  * @param {string} inputJson
  * @param {NodeJS.ProcessEnv} [env]
- * @param {string} [platform]
+ * @param {NodeJS.Platform} [platform]
  */
 export function handle(agent, inputJson, env = process.env, platform = process.platform) {
   try {
@@ -71,7 +72,7 @@ export function handle(agent, inputJson, env = process.env, platform = process.p
     const shell = hookShell(agent, env, platform);
     if (shell === null) return "";
     const result = rewrite(input.tool_input.command, { shell, table: loadTable({ env }), includePolicy: true });
-    if (result.skip) return "";
+    if (result.skip || (agent === "codex" && !result.complete)) return "";
     const updatedInput = { ...input.tool_input, command: result.command };
     if (agent === "gemini") return JSON.stringify({ hookSpecificOutput: { tool_input: updatedInput } });
     const reason = approvalReason(result.policyCalls ?? [], env, platform);

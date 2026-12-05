@@ -14,6 +14,7 @@ The output uses the 18-character Id returned by Salesforce.
 | `--all-fields` | Include null fields in text. |
 | `--history <n>` | Show up to this many history rows. The default is 10 and the cap is 200. Zero skips history. |
 | `--no-history` | Skip the history query. Takes precedence over `--history`. |
+| `--fresh` | Refresh cached global and sObject describes before reading the record. |
 | `--json` | Print the response envelope with all readable fields, including nulls. |
 | `-o <alias>` | Select the target org. |
 

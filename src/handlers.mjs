@@ -22,12 +22,13 @@ export { ensureTrace, metadataSuggestion, serial };
  * @property {NodeJS.ProcessEnv} [env]
  * @property {(username?: string) => void} [onAuthChanged]
  * @property {(message: string) => void} [log]
+ * @property {() => number} [now] Clock used for metadata cache expiry.
  */
 /**
  * @param {string} sfRoot
  * @param {HandlerOptions} [options]
  */
-export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRoot), supervisor, env = process.env, onAuthChanged = () => {}, log = console.error } = {}) {
+export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRoot), supervisor, env = process.env, onAuthChanged = () => {}, log = console.error, now } = {}) {
   // The Salesforce libraries are loaded from the user's sf install at runtime.
   const core = load("@salesforce/core");
   const { Duration } = load("@salesforce/kit");
@@ -47,16 +48,20 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
     if (!inProjectQueue) throw new Error("SfProject.clearInstances outside projectQueue");
     core.SfProject.clearInstances();
   }
-  const session = createOrgSession({ core, home, env, onAuthChanged });
+  const session = createOrgSession({ core, home, env, onAuthChanged, now });
   const getPolicy = policyLoader({ home, env });
 
   const plugin = supervisor && createPluginHandler({ supervisor, projectQueue, refreshAuth: session.refreshIfAuthChanged,
     suggest: metadataSuggestion,
+    clearMetadata: (alias, username) => {
+      session.clearDescribes(alias, username);
+      session.clearImpact(alias, username);
+    },
     policyCheck: (/** @type {any} */ input) => checkPolicy({ ...input, policy: getPolicy(), runtimeDir: session.runtimeDir() }),
     resolveOrg: async (/** @type {string | undefined} */ alias) => {
       const org = await session.getOrg(alias);
       const conn = org.getConnection();
-      return { alias, username: org.getUsername(), apiVersion: conn.getApiVersion(), instanceUrl: conn.instanceUrl, type: await session.orgType(alias) };
+      return { alias, username: org.getUsername(), apiVersion: conn.getApiVersion(), instanceUrl: conn.instanceUrl, type: await session.orgType(alias, org) };
     }
   });
 
@@ -70,9 +75,11 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
     // Default reads need no org lookup; custom read restrictions still apply.
     if (effects[0] !== "read" || Object.values(policy.rules).some(row => row.read !== "allow")) {
       const org = await session.withConn(args.org, (_conn, found) => found, { retry: true });
+      const username = org.getUsername();
       const { confirm, op, v, raw, ...options } = args;
-      checkPolicy({ operation, username: org.getUsername(), alias: args.org, options, effects,
-        orgType: await session.orgType(args.org), policy, runtimeDir: session.runtimeDir(), confirm });
+      checkPolicy({ operation, username, alias: args.org, options, effects,
+        orgType: await session.orgType(args.org, org), policy, runtimeDir: session.runtimeDir(), confirm });
+      return username;
     }
     // Default reads always resolve to "allow", so the confirmation store (runtimeDir) is never used here.
     else checkPolicy(/** @type {import("./policy.mjs").PolicyCheck} */ ({ operation, options: {}, effects, policy }));
@@ -81,15 +88,21 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   // Policy first, then the project queue, then the connection: the order the handlers always used.
   /** @type {(op: BuiltinOp) => Handler} */
   const wrap = op => async (args, transport) => {
-    if (op.policy) await policyGate(op.name, args, op.effects(args));
+    const checkedUsername = op.policy ? await policyGate(op.name, args, op.effects(args)) : undefined;
     /** @type {OpContext} */
     const ctx = { session, core, Duration, sdr, apex, tracking, home, getPolicy, clearProjects,
       signal: transport?.signal, emit: transport?.emit, warn: transport?.log?.warn ?? log, state: {} };
     const exec = () => {
       if (op.needsOrg === false) return op.run(ctx, args);
       const retry = (typeof op.retry === "function" ? op.retry(args) : op.retry) === "safe";
-      return session.withConn(args.org, (conn, org) => op.run({ ...ctx, conn, org }, args),
-        { retry, backoff: op.backoff ?? retry, write: op.write, deployId: () => ctx.state.deployId });
+      return session.withConn(args.org, (conn, org) => {
+        const username = org.getUsername();
+        if (checkedUsername !== undefined && username !== checkedUsername) {
+          throw Object.assign(new Error(`Target org changed while waiting: ${args.org ?? "(default)"} now resolves to ${username}, approved for ${checkedUsername}. Re-run the command.`),
+            { errorCode: "org-changed" });
+        }
+        return op.run({ ...ctx, conn, org }, args);
+      }, { retry, backoff: op.backoff ?? retry, write: op.write, deployId: () => ctx.state.deployId });
     };
     return op.project ? projectQueue(exec, transport?.signal) : exec();
   };

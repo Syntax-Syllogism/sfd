@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, existsSync, cpSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COMMANDS, DEFAULT_QUERY_LIMIT } from "../src/commands.mjs";
+import { COMMANDS, COMMON_FLAGS, SHARED_OPTIONS, DEFAULT_QUERY_LIMIT } from "../src/commands.mjs";
 import { VERSION } from "../src/version.mjs";
 
 const bin = fileURLToPath(new URL("../bin/sfd.mjs", import.meta.url));
@@ -139,6 +139,22 @@ test("invalid synchronous selectors fail before org resolution or daemon startup
   }
 });
 
+test("the shared option table and command flags agree", () => {
+  const allowed = new Set([...COMMON_FLAGS, ...COMMANDS.flatMap(entry => entry.flags ?? [])]);
+  assert.deepEqual(allowed, new Set(Object.keys(SHARED_OPTIONS)));
+});
+
+test("unsupported preview flags fail before any daemon starts", () => {
+  for (const [command, selector, flag] of [
+    ["deploy", "-d", "--plan"], ["retrieve", "-d", "--check-only"], ["apex", "-f", "--check-only"]
+  ]) {
+    const result = sfd([command, selector, "x", flag]);
+    assert.equal(result.status, 2, result.stderr);
+    assert.ok(result.stderr.includes(`${command} does not accept ${flag}`));
+    assert.equal(existsSync(join(runtime, "sfd.pid")), false);
+  }
+});
+
 test("auto-starts the daemon and runs a query against the resolved org", () => {
   const r = sfd(["query", "SELECT Id FROM Account"]);
   assert.equal(r.status, 0, r.stderr);
@@ -186,9 +202,10 @@ test("deploy splits comma-separated and repeated source directories before resol
   mkdirSync(project);
   for (const name of ["one", "two", "three"]) mkdirSync(join(project, name));
   writeFileSync(join(project, "sfdx-project.json"), "{}");
-  const result = spawnSync(process.execPath, [bin, "deploy", "-d", "one,two", "-d", "three", "--json"], { cwd: project, env, encoding: "utf8" });
+  const result = spawnSync(process.execPath, [bin, "deploy", "-d", "one,two", "-d", "three", "--check-only", "--json"], { cwd: project, env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).result.sourcePaths, ["one", "two", "three"].map(name => join(project, name)));
+  assert.equal(JSON.parse(result.stdout).result.checkOnly, true);
 });
 
 

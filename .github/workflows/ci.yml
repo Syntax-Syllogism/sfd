@@ -9,6 +9,9 @@ on:
     branches: ['master']
   pull_request:
     branches: ['master']
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 jobs:
   ci:
@@ -40,3 +43,30 @@ jobs:
 
       - name: Test
         run: npm run test
+
+  sf-contract:
+    name: Salesforce CLI library contract
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Salesforce CLI
+        run: npm install -g @salesforce/cli
+
+      - name: Check Salesforce library exports
+        env:
+          SFD_SF_CONTRACT: '1'
+        run: |
+          sf --version
+          node --test test/sf-contract.test.mjs

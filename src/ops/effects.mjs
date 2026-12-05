@@ -32,11 +32,11 @@ export const EFFECTS = Object.freeze({
 });
 
 /**
- * Effects for a built-in operation; unknown operations count as reads.
+ * Effects for a built-in operation; unknown operations require write policy.
  * @param {string} op
  * @param {Record<string, unknown>} [args]
  * @returns {Effect[]}
  */
 export function opEffects(op, args = {}) {
-  return (Object.hasOwn(EFFECTS, op) ? EFFECTS[op] : read)(args);
+  return (Object.hasOwn(EFFECTS, op) ? EFFECTS[op] : orgWrite)(args);
 }

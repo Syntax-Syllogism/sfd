@@ -25,6 +25,24 @@ function run(args, input, dir, env = {}) {
     env: { ...process.env, HOME: dir, USERPROFILE: dir, SFD_RUNTIME_DIR: join(dir, "runtime"), SFD_HOOK_DISABLE: "", SFD_HOOK_SHELL: "posix", ...env }
   });
 }
+test("Codex only approves lines made up of rewritten sf calls", t => {
+  const dir = temporary(t);
+  const env = { SFD_RUNTIME_DIR: dir, SFD_POLICY: join(dir, "policy.json"), SFD_HOOK_SHELL: "posix" };
+  const query = 'sf data query -q "SELECT Id FROM Account"';
+  const check = (agent, command) => handle(agent, JSON.stringify({ tool_name: "Bash", tool_input: { command } }), env, "linux");
+  const mixed = `${query} && rm -rf x`;
+  assert.equal(check("codex", mixed), "");
+  assert.equal(check("codex", `${query} && sf org login web`), "");
+  assert.equal(check("codex", `${query} --json > output.json`), "");
+  assert.equal(check("codex", `${query} && sf apex run <<EOF\nSystem.debug('hello');\nEOF\n`), "");
+  const complete = JSON.parse(check("codex", `${query} && sf org display`)).hookSpecificOutput;
+  assert.equal(complete.permissionDecision, "allow");
+  assert.equal(complete.updatedInput.command, "sfd query 'SELECT Id FROM Account' && sfd org");
+  const partial = JSON.parse(check("claude", mixed)).hookSpecificOutput;
+  assert.equal(partial.permissionDecision, undefined);
+  assert.equal(partial.updatedInput.command, "sfd query 'SELECT Id FROM Account' && rm -rf x");
+});
+
 test("REST hooks preserve implicit-body calls and ask for explicit production writes", t => {
   const dir = temporary(t);
   const env = { SFD_RUNTIME_DIR: dir, SFD_POLICY: join(dir, "policy.json") };

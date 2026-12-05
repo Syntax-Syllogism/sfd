@@ -1,5 +1,5 @@
 import { split } from "./shell.mjs";
-import { SF_JSON_COMMANDS } from "./sf-json.mjs";
+import { commandsByName, SF_JSON_COMMANDS } from "./cli/index.mjs";
 import { synchronousTestError } from "./test-options.mjs";
 
 // This is deliberately a literal-shell subset. Unknown shell syntax stays with sf.
@@ -9,7 +9,7 @@ import { synchronousTestError } from "./test-options.mjs";
  */
 /**
  * Result of rewriting a command. A skipped command has only `skip`.
- * @typedef {{ skip?: string, command?: string, reason?: string, rewritten?: number, skipped?: string[],
+ * @typedef {{ skip?: string, command?: string, reason?: string, rewritten?: number, skipped?: string[], complete?: boolean,
  *   policyCalls?: PolicyCall[], policyCall?: PolicyCall }} RewriteResult
  */
 /**
@@ -82,7 +82,7 @@ const mappings = [
   { sf: "api request rest", sfd: "rest", flags: [org, ["X method", "-X", true], ["b body", "--body", true]], positional: true },
   { sf: "org list", sfd: "org list", flags: [["all", "--all", false], ["skip-connection-status", "", false], ["json", "--json", false]] },
   { sf: "org display", sfd: "org", flags: [org, json] }
-];
+].map(mapping => ({ ...mapping, op: commandsByName.get(mapping.sfd).op }));
 
 /** @param {CommandTable} [table] */
 export function allMappings(table = { plugins: [] }) {
@@ -176,7 +176,7 @@ function mapArgs(argv, quoteValue, table) {
   const positional = logTarget ? [logTarget] : mapping.required ? seen.get(mapping.required) : positionals;
   // Protect sfd's own option parser from values that could be interpreted as options.
   if (positional.some((/** @type {string} */ v) => v.startsWith("-"))) return skip("unsupported positional value");
-  return { command: ["sfd", mapping.sfd, ...positional.map(quoteValue), ...output].join(" "), policyCall: { operation: mapping.sfd, args: { org: seen.get("o")?.[0], method: seen.get("X")?.[0] }, ...(mapping.plugin ? { effects: mapping.effects } : {}) }, apex: mapping.sfd === "apex", subcommand: mapping.sfd, json: seen.has("json"), format: seen.has("r"), file: seen.has("f") };
+  return { command: ["sfd", mapping.sfd, ...positional.map(quoteValue), ...output].join(" "), policyCall: { operation: mapping.op ?? mapping.sfd, args: { org: seen.get("o")?.[0], method: seen.get("X")?.[0] }, ...(mapping.plugin ? { effects: mapping.effects } : {}) }, apex: mapping.sfd === "apex", subcommand: mapping.sfd, json: seen.has("json"), format: seen.has("r"), file: seen.has("f") };
 }
 
 /**
@@ -246,7 +246,7 @@ function rewritePowerShell(command, table) {
   const mapped = mapArgs(words.slice(1), quotePowerShell, table);
   if (mapped.skip) return mapped;
   if (mapped.apex && !mapped.file) return skip("PowerShell apex run needs a file");
-  return { command: mapped.command, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, skipped: [], policyCalls: [mapped.policyCall] };
+  return { command: mapped.command, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, complete: true, skipped: [], policyCalls: [mapped.policyCall] };
 }
 
 /**
@@ -308,7 +308,8 @@ function rewriteElement(text, consumed, stdin, whole, table) {
   if (!mapped.policyCall.args.org && start) mapped.policyCall.args.org = tokens[0].value.slice("SF_TARGET_ORG=".length);
   const prefix = head.slice(0, tokens[start].start);
   const trailing = heredoc && firstLine >= 0 ? "" : firstLine < 0 ? text.match(/\s*$/)[0] : text.slice(firstLine);
-  return { policyCall: mapped.policyCall, command: prefix + mapped.command + redirects.map(r => ` ${r}`).join("") + (heredoc ? ` ${heredoc}` : "") + trailing };
+  // Redirections can write local files, and unquoted heredocs can expand shell code.
+  return { complete: !redirects.length && !heredoc, policyCall: mapped.policyCall, command: prefix + mapped.command + redirects.map(r => ` ${r}`).join("") + (heredoc ? ` ${heredoc}` : "") + trailing };
 }
 
 /**
@@ -320,24 +321,27 @@ function rewriteShell(command, table) {
   if (/SF_TEMP_SHOW_SECRETS/i.test(command)) return skip("consumer may read a token sfd never prints");
   const parsed = split(command);
   if (parsed.skip) return parsed;
-  /** @type {{ start: number, end: number, text: string, policyCall: PolicyCall }[]} */
+  /** @type {{ start: number, end: number, text: string, policyCall: PolicyCall, complete?: boolean }[]} */
   const replacements = [];
   /** @type {string[]} */
   const skipped = [];
+  let elementCount = 0;
   for (const segment of parsed.segments) {
     for (const [index, element] of segment.elements.entries()) {
       const text = command.slice(element.start, element.end);
+      if (!text.trim()) continue;
+      elementCount++;
       if (!/^\s*(?:SF_TARGET_ORG=(?:'[^']*'|"[^"]*"|\S+)\s+)?(?:sf|'sf'|"sf")(?=\s|$)/.test(text)) continue;
       /** @type {RewriteResult} */
       let result;
       try { result = rewriteElement(text, index < segment.elements.length - 1, index > 0, command, table); }
       catch (error) { result = skip(error.message); }
       if (result.skip) skipped.push(result.skip);
-      else replacements.push({ ...element, text: result.command, policyCall: result.policyCall });
+      else replacements.push({ ...element, text: result.command, policyCall: result.policyCall, complete: result.complete });
     }
   }
   if (!replacements.length) return skip(skipped[0] ?? "not a plain sf invocation (paths, env prefixes and sfdx are unsupported)");
   let output = command;
   for (const { start, end, text } of replacements.toReversed()) output = output.slice(0, start) + text + output.slice(end);
-  return { command: output, reason: replacements.length > 1 ? `sfd: rewrote ${replacements.length} calls; warm daemon, ~0.3 s` : "sfd: warm daemon, ~0.3 s", rewritten: replacements.length, skipped, policyCalls: replacements.map(r => r.policyCall) };
+  return { command: output, reason: replacements.length > 1 ? `sfd: rewrote ${replacements.length} calls; warm daemon, ~0.3 s` : "sfd: warm daemon, ~0.3 s", rewritten: replacements.length, complete: replacements.length === elementCount && replacements.every(item => item.complete), skipped, policyCalls: replacements.map(r => r.policyCall) };
 }

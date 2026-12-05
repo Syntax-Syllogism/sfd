@@ -9,8 +9,8 @@ type suggestions, output formats and the `--json` shape. Source:
 `src/org-session.mjs` (`metadataTypes`, and the `typeCache` clears in `invalidate`),
 `src/sf-util.mjs` (`metadataSuggestion`), `src/ops/list-metadata-types.mjs`,
 `src/ops/list-metadata.mjs`, `src/format.mjs` (`formatMetadataTypes`, `formatMetadataList`),
-`bin/sfd.mjs` (the `list-metadata-types` and `list-metadata` cases, `--folder`
-and `--details`), `src/commands.mjs` (their `COMMANDS` entries) and
+the `list-metadata-types` and `list-metadata` adapters in `src/cli/` (their
+`--folder` and `--details` options), and
 `src/rewrite.mjs` (the `org list metadata-types` and `org list metadata`
 mappings). Tests: `test/ops-metadata.test.mjs`, `test/org-session.test.mjs` (the metadata cache),
 `test/format.test.mjs`, `test/cli.test.mjs`, `test/rewrite.test.mjs`, and the
@@ -123,6 +123,7 @@ group, `folders: true` and `folderType`.
 
 - Changes to the cache belong in `src/org-session.mjs`; batching and folder rules
   belong in `src/ops/list-metadata.mjs`. Update this file and their tests together.
-- A new listing option needs a `bin/sfd.mjs` option, a usage check, a `COMMANDS`
-  entry (see [agents-snippet.md](agents-snippet.md)), a README row, and a
-  rewrite entry when `sf` has an equivalent.
+- A new listing option needs an entry in the adapter's `options`, a usage check in
+  `src/ops/list-metadata.mjs`, a README row, and a rewrite entry when `sf` has an
+  equivalent. Keep the adapter's `agentTip` in step with the snippet (see
+  [agents-snippet.md](agents-snippet.md)).

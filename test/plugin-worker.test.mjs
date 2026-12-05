@@ -17,8 +17,8 @@ function fixture(t, config = {}) {
   const discover = () => discoverPlugins({ env });
   const supervisor = createSupervisor({ discover, env, ...config });
   const handler = createPluginHandler({ supervisor, projectQueue: serial(), suggest: metadataSuggestion,
-    policyCheck: config.policyCheck,
-    resolveOrg: async alias => ({ username: alias, apiVersion: "62.0", type: "unknown" }) });
+    policyCheck: config.policyCheck, clearMetadata: config.clearMetadata,
+    resolveOrg: config.resolveOrg ?? (async alias => ({ username: alias, apiVersion: "62.0", type: "unknown" })) });
   const call = (operation, options = {}, extra = {}, transport) => handler({ operation: `echo.${operation}`, options, cwd: dir, mode: "apply", ...extra }, transport);
   t.after(() => { supervisor.shutdown(); rmSync(dir, { recursive: true, force: true }); });
   return { supervisor, call, root, dir, env };
@@ -60,6 +60,36 @@ test("connections cache by username, invalidate on auth changes, retry safe sess
   assert.ok((await call("whoami", {}, { targetOrg: "user" })).data.build > first.data.build);
   assert.equal((await call("retry", { key: "one" }, { targetOrg: "user" })).ok, true);
   assert.equal((await call("unsafe", {}, { targetOrg: "user" })).ok, false);
+});
+
+test("overlapping plug-in calls keep their own API versions and auth clears every version", { timeout: 5000 }, async t => {
+  const { call, supervisor } = fixture(t, { resolveOrg: async username => ({ username, type: "unknown" }) });
+  const who = (apiVersion, overlap = false) => call("whoami", { overlap }, { targetOrg: "user", apiVersion });
+  const results = await Promise.all([who("60.0", true), who("62.0", true)]);
+  assert.deepEqual(results.map(({ data }) => [data.before, data.after]), [["60.0", "60.0"], ["62.0", "62.0"]]);
+  // Leave the cached 60.0 connection as the most recently used before asking for the default.
+  assert.equal((await who("60.0")).data.build, results[0].data.build);
+  const unversioned = await who();
+  assert.equal(unversioned.data.after, "62.0");
+  assert.ok(results.every(({ data }) => data.build !== unversioned.data.build));
+  supervisor.authChanged("user");
+  const rebuilt = await Promise.all([who("60.0"), who("62.0"), who()]);
+  assert.ok(rebuilt.every(({ data }) => data.build > unversioned.data.build));
+});
+
+test("only successful plugin writes clear metadata for the resolved login", async t => {
+  const clears = [];
+  const { call } = fixture(t, {
+    clearMetadata: (...args) => clears.push(args),
+    resolveOrg: async () => ({ username: "user", type: "scratch" })
+  });
+  await call("write", {}, { targetOrg: "dev", mode: "plan" });
+  await call("whoami", {}, { targetOrg: "dev" });
+  await call("overreach", {}, { targetOrg: "dev" });
+  assert.deepEqual(clears, []);
+  await call("write", {}, { targetOrg: "dev", mode: "run" });
+  await call("write", {}, { targetOrg: "dev", mode: "apply" });
+  assert.deepEqual(clears, [["dev", "user"], ["dev", "user"]]);
 });
 
 test("missing plugin-owned Salesforce library produces actionable error", async t => {

@@ -8,8 +8,8 @@ derived, what `--status` checks and how it is bounded, the `--json` allowlist,
 the sf-compatible `--sf-json` envelope, and the no-token rule. Source:
 `src/ops/org-list.mjs`, `src/org-session.mjs` (`refreshIfAuthChanged`), `src/sf-util.mjs` (`withDeadline`),
 `src/format.mjs` (`formatOrgList`), `src/sf-json.mjs` (`orgEntry`,
-`sfJson.orgList`), `bin/sfd.mjs` (the `org` case), and `src/rewrite.mjs` (the
-`org list` mapping). Tests: `test/ops-org.test.mjs` (the `org list` cases),
+`sfJson.orgList`), the `org` and `org list` adapters in `src/cli/org.mjs` and
+`src/cli/org-list.mjs`, and `src/rewrite.mjs` (the `org list` mapping). Tests: `test/ops-org.test.mjs` (the `org list` cases),
 `test/format.test.mjs`, `test/cli.test.mjs`, `test/rewrite.test.mjs` and
 `test/sf-json.test.mjs`.
 
@@ -121,8 +121,8 @@ was given. The general rules are in [agent-hooks.md](agent-hooks.md).
   `test/format.test.mjs`.
 - Keep both deadlines at 10 s. The Dev Hub query uses the same deadline as the
   org checks.
-- The `-o` rejection and the `org list` argument check are in the `org` case of
-  `run` in `bin/sfd.mjs`. The command does not resolve a target org.
+- The `-o` rejection and the `org list` argument check are in the `request`
+  function of `src/cli/org-list.mjs`. The command does not resolve a target org.
 - Out of scope: `--clean`, verbose columns (instance, API version, last used,
   namespace, created by), login, logout, setting defaults, and caching
   `--status`. Use `sf` for those.

@@ -27,12 +27,17 @@ export default {
     const deploy = await cs.deploy({ usernameOrConnection: conn, apiOptions });
     // The session-expiry message names this ID.
     state.deployId = deploy.id;
-    const result = await abortable(deploy.pollStatus({ frequency: Duration.seconds(2), timeout: Duration.minutes(waitMinutes) }), signal,
-      () => disconnected(warn, "deploy", org, `deploy ${deploy.id ?? "(id unavailable)"}; source tracking not updated for deploy ${deploy.id ?? "(id unavailable)"}`));
-    if (result.response.success && !checkOnly) {
-      const username = o.getUsername();
-      ctx.session.clearDescribes(org, username);
-      ctx.session.clearImpact(org, username);
+    // The deploy may still apply if polling ends without a result.
+    let result;
+    try {
+      result = await abortable(deploy.pollStatus({ frequency: Duration.seconds(2), timeout: Duration.minutes(waitMinutes) }), signal,
+        () => disconnected(warn, "deploy", org, `deploy ${deploy.id ?? "(id unavailable)"}; source tracking not updated for deploy ${deploy.id ?? "(id unavailable)"}`));
+    } finally {
+      if (!checkOnly && (result === undefined || result.response.success)) {
+        const username = o.getUsername();
+        ctx.session.clearDescribes(org, username);
+        ctx.session.clearImpact(org, username);
+      }
     }
     throwIfAborted(signal);
     // Keep scratch-org source tracking in step, as `sf project deploy start` does.

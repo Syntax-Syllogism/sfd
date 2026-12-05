@@ -12,8 +12,9 @@ and `--json` output, and the diagnostics. Source: `src/discover/index.mjs`
 timestamp filter, output sizing, `medianOfSorted`),
 `src/discover/claude.mjs`, `src/discover/codex.mjs` and
 `src/discover/gemini.mjs` (readers), `src/discover/worker.mjs` (one worker thread
-per agent), the `discover` branch in `bin/sfd.mjs` (before the daemon switch),
-the `discover` entry in `COMMANDS` (`src/commands.mjs`), `lex` and `rewrite`
+per agent), the `discover` adapter in `src/cli/discover.mjs` (its `runEarly`
+handles the command before the shared parser), `DISCOVER_ARGS` in
+`src/cli/constants.mjs`, `lex` and `rewrite`
 in `src/rewrite.mjs`, and `split` in `src/shell.mjs` (segment boundaries), `pluginRoots` in
 `src/plugin/discover.mjs` (plugin manifest roots), `loadTable` in
 `src/plugin/table-cache.mjs` (its read-only mode) and `runtimeDirPath` in
@@ -261,7 +262,7 @@ A missing store is not a diagnostic.
   to the `readers` map in `src/discover/index.mjs` and to the map in
   `src/discover/worker.mjs`. Both maps must match, and `discoverOptions` validates
   `--agent` against the first one. Update the `--agent` text in `DISCOVER_ARGS`
-  in `src/commands.mjs`, the README command table and the flag table above.
+  in `src/cli/constants.mjs`, the README command table and the flag table above.
 - Keep classification in `rewrite()`, and do not copy its rules into the readers.
   Reader changes should only extract commands and sizes.
 - Do not add command text, output text or file contents to the report. Keep to

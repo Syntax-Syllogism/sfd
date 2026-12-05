@@ -110,10 +110,11 @@ Cache write failures fall back to an in-memory table.
 Each plugin runs in a lazily forked process and resolves its own dependencies.
 The host resolves aliases with sf's core and passes username/API metadata to
 the worker. The worker creates and caches connections using the plugin's own
-`@salesforce/core`; auth tokens never cross IPC or get written by the host.
+`@salesforce/core`, with a separate connection for each username and API
+version. Auth tokens never cross IPC or get written by the host.
 Auth changes and `sfd reload` clear every worker connection. A host session error
-clears only the affected username's connection. An expired session invalidates a
-connection; only safe operations (or failures during connection creation) are
+clears all versions for the affected username. An expired session invalidates
+those connections. Only safe operations (or failures during connection creation) are
 retried once. Unsafe operations are never replayed after starting. The host-side
 rules are in [auth-cache.md](auth-cache.md).
 

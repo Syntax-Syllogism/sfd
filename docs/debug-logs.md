@@ -8,8 +8,10 @@ debug logs, the TraceFlag setup they trigger, and the filtered output format.
 Source: `src/ops/logs.mjs`, `src/ops/log-get.mjs`, `src/ops/test.mjs`,
 `src/org-session.mjs` (`traceFor`), `src/sf-util.mjs` (`ensureTrace`,
 `afterTrace`, `logRows`, `logBody`), `src/format.mjs` (`filterLog`,
-`formatLog`, `formatLogList`, `formatTests`), `bin/sfd.mjs` (options and the
-stderr notice), `src/server.mjs` (returns `trace` with error responses) and
+`formatLog`, `formatLogList`, `formatTests`), the `logs`, `logs get` and `test`
+adapters in `src/cli/logs.mjs`, `src/cli/logs-get.mjs` and `src/cli/test.mjs`
+(options), the stderr trace notice in `runRequest` in `bin/sfd.mjs`,
+`src/server.mjs` (returns `trace` with error responses) and
 `src/rewrite.mjs` (`apex list log`, `apex get log`). Tests:
 `test/ops-test-logs.test.mjs`, `test/org-session.test.mjs` (trace cache),
 `test/format.test.mjs`, `test/cli.test.mjs`, `test/rewrite.test.mjs`. `test/org.test.mjs` has an opt-in check of `logs` and
@@ -148,5 +150,5 @@ of up to five minutes in either direction; larger differences can still omit log
 - The agent hook maps `apex list log` and `apex get log`. Keep their rows in the
   table in [agent-hooks.md](agent-hooks.md) and in `mappings` in
   `src/rewrite.mjs` in sync, with cases in `test/rewrite.test.mjs`.
-- The README's debug-log summary and command table must match the flags in
-  `bin/sfd.mjs`.
+- The README's debug-log summary and command table must match the `options` of
+  the adapters in `src/cli/logs.mjs`, `src/cli/logs-get.mjs` and `src/cli/test.mjs`.

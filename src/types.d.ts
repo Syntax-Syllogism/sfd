@@ -116,13 +116,13 @@ export interface RestArgs extends Request {
   op: "rest"; method: string; url: string; body?: unknown;
   headers?: Record<string, string>;
 }
-export interface DescribeArgs extends Request { op: "describe"; sobject: string; tooling?: boolean; }
+export interface DescribeArgs extends Request { op: "describe"; sobject: string; tooling?: boolean; fresh?: boolean; }
 export interface ImpactArgs extends Request {
   op: "impact"; target: string; dml?: import("./impact/model.js").Dml; inactive?: boolean; fresh?: boolean;
   graph?: import("./impact/model.js").GraphFormat;
 }
 
-export interface RecordArgs extends Request { op: "record"; id: string; allFields?: boolean; history?: number; }
+export interface RecordArgs extends Request { op: "record"; id: string; allFields?: boolean; history?: number; fresh?: boolean; }
 export interface RetrieveArgs extends Request {
   op: "retrieve"; projectDir: string; sourcePaths?: string[]; metadata?: string[];
   manifest?: string; ignoreConflicts?: boolean; waitMinutes?: number;
@@ -163,10 +163,10 @@ export interface WithConnOptions {
 export interface OrgSession {
   getOrg(alias: string | undefined): Promise<SfOrg>;
   withConn<T>(alias: string | undefined, fn: (conn: SfConnection, org: SfOrg) => T | Promise<T>, options?: WithConnOptions): Promise<T>;
-  orgType(alias: string | undefined): Promise<string>;
+  orgType(alias: string | undefined, resolvedOrg?: SfOrg): Promise<string>;
   describeSObject(alias: string | undefined, conn: SfConnection, sobject: string, options?: { tooling?: boolean }): Promise<any>;
   describeGlobal(alias: string | undefined, conn: SfConnection): Promise<GlobalDescribe>;
-  cachedImpact<T>(alias: string | undefined, key: string, load: () => Promise<T>): Promise<{ value: T; cached: boolean; fetchedAt: string }>;
+  cachedImpact<T>(alias: string | undefined, key: string, load: () => Promise<T>, keep?: (value: T) => boolean): Promise<{ value: T; cached: boolean; fetchedAt: string }>;
   clearImpact(alias: string | undefined, username?: string): void;
   clearDescribes(alias: string | undefined, username?: string): void;
   metadataTypes(alias: string | undefined, conn: SfConnection): Promise<{ types: MetadataTypeInfo[]; apiVersion: string; cached: boolean }>;
@@ -232,3 +232,5 @@ export interface BuiltinOp<A = any> {
   needsOrg?: boolean;
   run(ctx: OpContext, args: A): Promise<unknown>;
 }
+
+export type { CliCommand, CliContext, CliRequest } from "./cli/types.js";

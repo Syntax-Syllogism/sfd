@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixture, deferred } from "./fixtures/sf-modules.mjs";
 
@@ -71,6 +71,43 @@ test("disconnected queued project work never starts", async () => {
   await first;
   await assert.rejects(second, { name: "Aborted" });
   assert.equal(calls.deploys.length, 1);
+});
+
+test("a queued deploy refuses an alias that changed after policy approval", async () => {
+  const { handlers, state, calls, home } = fixture();
+  let username = "original";
+  state.username = alias => alias === "dev" ? username : "blocking";
+  const poll = deferred();
+  const started = deferred();
+  state.deployPoll = () => { started.resolve(); return poll.promise; };
+  const first = handlers.deploy({ org: "blocking" });
+  await started.promise;
+  const queued = handlers.deploy({ org: "dev" });
+  const rejected = assert.rejects(queued, { errorCode: "org-changed", message: /dev now resolves to replacement, approved for original/ });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    const cached = JSON.parse(readFileSync(join(home, "runtime", "org-types.json"), "utf8"));
+    assert.equal(cached.$usernames.dev, "original");
+    username = "replacement";
+    mkdirSync(join(home, ".sf"));
+    writeFileSync(join(home, ".sf", "alias.json"), "{}");
+  } finally { poll.resolve(); }
+  await first;
+  await rejected;
+  assert.equal(calls.deploys.length, 1);
+});
+
+test("a failed deploy poll clears cached describes when the deploy may still apply", async () => {
+  const { handlers, conn, state } = fixture();
+  let reads = 0;
+  conn.describe = async () => ({ reads: ++reads });
+  const describe = () => handlers.describe({ sobject: "Account", org: "other-dev", raw: true });
+  state.deployPoll = () => { throw new Error("Polling timed out"); };
+  assert.equal((await describe()).reads, 1);
+  await assert.rejects(handlers.deploy({ org: "dev", checkOnly: true }), /timed out/);
+  assert.equal((await describe()).reads, 1);
+  await assert.rejects(handlers.deploy({ org: "dev" }), /timed out/);
+  assert.equal((await describe()).reads, 2);
 });
 
 test("retrieve builds selectors, merges source, polls and updates tracking only on success", async () => {

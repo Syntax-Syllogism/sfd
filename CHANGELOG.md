@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-05
+
+### Added
+
+- Add `--fresh` to `describe` and `record` and expire cached describes after ten minutes
+- Check the installed Salesforce CLI's library contract in CI and type-check before npm publishing
+
+### Changed
+
+- Centralize built-in CLI parsing, dispatch and help metadata in per-command adapters
+
+### Fixed
+
+- Reject unsupported command flags before starting the daemon, keep REST requests on the selected org's instance, and verify that queued operations still resolve to the username approved by policy
+- Limit Codex approval to fully rewritten command lines and use canonical daemon operation names for hook policy
+- Isolate concurrent plugin calls by API version and invalidate describe and impact caches after plugin writes or interrupted deploy polling
+- Retry unknown org classifications and avoid caching impact reports with transient failures
+- Back off impact API calls once per read and keep Node type declarations on the supported Node 22 major
+- List exit code 4 (approval required or policy denied) in the `agents-snippet` footer
+
 ## [0.10.0] - 2026-11-29
 
 ### Added

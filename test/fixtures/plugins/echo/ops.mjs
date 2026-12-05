@@ -2,11 +2,12 @@ let applied = 0;
 let active = 0;
 let maximum = 0;
 let retries = new Set();
+let overlappingCall;
 const schema = { shape: { text: {}, loud: {}, tag: {}, planCount: {}, applyCount: {} }, safeParse(value) { return value && typeof value === "object" && !Array.isArray(value) && value.invalid !== true
   ? { success: true, data: value } : { success: false, error: { issues: [{ path: [], message: "Expected options object" }] } }; } };
 const read = (id, run, extra = {}) => ({ kind: "read", descriptor: { id: `echo.${id}`, title: id, summary: id,
   effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema, ...extra }, run });
-const write = (id, effects) => ({ kind: "write", descriptor: { ...read(id).descriptor, effects: ["org-write"], retry: "unsafe" },
+const write = (id, effects) => ({ kind: "write", descriptor: { ...read(id).descriptor, requiresOrg: "optional", effects: ["org-write"], retry: "unsafe" },
   async plan(conn, options) { return { effects, summary: "echo write", n: options.n ?? 1 }; },
   async apply(conn, plan) { return { n: plan.n, applied: ++applied }; } });
 export default { apiVersion: 0, operations: [
@@ -22,7 +23,18 @@ export default { apiVersion: 0, operations: [
   }),
   read("hang", async () => new Promise(() => {})),
   read("crash", async () => process.exit(1)),
-  read("whoami", async conn => ({ username: conn.getUsername(), build: conn.build }), { requiresOrg: "required" }),
+  read("whoami", async (conn, options) => {
+    const before = conn.getApiVersion();
+    if (options.overlap) {
+      if (overlappingCall) {
+        overlappingCall();
+        overlappingCall = undefined;
+      } else {
+        await new Promise(resolve => { overlappingCall = resolve; });
+      }
+    }
+    return { username: conn.getUsername(), build: conn.build, before, after: conn.getApiVersion() };
+  }, { requiresOrg: "required" }),
   read("retry", async (conn, options, ctx) => {
     if (!retries.has(options.key)) {
       retries.add(options.key);

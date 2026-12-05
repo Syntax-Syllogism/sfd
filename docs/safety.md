@@ -39,6 +39,13 @@ ceiling; the host rejects effects outside it before apply. The strictest policy
 decision wins: `deny`, then `ask`, then `allow`. Read operations also honor custom
 read restrictions.
 
+## REST destinations
+
+`sfd rest` accepts a path starting with one slash, such as
+`/services/data/v67.0/limits`, or an absolute URL with the same scheme, host
+and port as the target org's instance. Other destinations are usage errors.
+The REST client disables redirects.
+
 ## Session expiry
 
 When Salesforce reports `INVALID_SESSION_ID` or `INVALID_AUTH_HEADER`, sfd drops
@@ -74,7 +81,9 @@ queries `Organization` for `IsSandbox`, `OrganizationType` and
 Developer Edition, trial orgs and Dev Hubs count as production. Failed detection
 is `unknown`, which uses production rules.
 
-Detection is cached by username. `sfd reload` clears it. An auth change keeps
+Known types are cached by username. An unknown result uses production policy
+for the current call and is retried on the next lookup. `sfd reload` clears
+the cache. An auth change keeps
 known types, since a username's org type never changes, and drops only alias
 entries whose alias now names another username. A session error for one org
 keeps it too. A restarted daemon seeds its cache from an existing

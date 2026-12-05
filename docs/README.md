@@ -19,6 +19,8 @@ Installed CLI users can browse these guides with `sfd help -a` or print one with
 - [Debug logs](debug-logs.md): `sfd logs`, `sfd logs get` and `sfd test --logs`, the TraceFlag setup they trigger, and the filtered output format.
 - [Metadata listing](metadata-list.md): `sfd list-metadata-types` and `sfd list-metadata`, folder-based types, output formats and the `--json` shape.
 - [Org list](org-list.md): which local orgs are listed, what `--status` checks, the `--json` allowlist and the no-token rule.
+- [Save impact](impact.md): `sfd impact`, the save-time automation for an object or field in execution order, the Agentforce actions that call it, and the component dependency graph.
+- [Record inspection](record.md): `sfd record <id>`, which resolves an Id to its sObject and shows labeled fields, lookup names, the last modifier and recent field history.
 - [Safety policy](safety.md): how built-in commands and plugin operations are gated by declared effects and target org type.
 
 ## Daemon
@@ -26,6 +28,7 @@ Installed CLI users can browse these guides with `sfd help -a` or print one with
 - [Daemon](daemon.md): the local socket protocol, request limits and read deadline, signal shutdown, client-disconnect aborts, runtime directory checks, and how the daemon survives bad requests and unexpected errors.
 - [Logging](logging.md): the daemon log's JSON-lines format, per-request access records, redaction, rotation, the flush before exit, plugin worker stderr, and the boot log.
 - [Request limits](request-limits.md): the bounded fan-out in `org list --status` and `list-metadata`, backoff for reads that hit a Salesforce request limit, and the API usage shown by `sfd status`.
+- [Auth and cache invalidation](auth-cache.md): how cached orgs, connections, traces, metadata types, safety types, impact results and plugin worker connections are dropped.
 
 ## Agents
 
@@ -36,7 +39,7 @@ Installed CLI users can browse these guides with `sfd help -a` or print one with
 ## Help
 
 - [Help topics](help-topics.md): `sfd help` shows command manuals and concept guides.
-- [CLI help and version](cli-help.md): how `--help` and `--version` are generated from the command table.
+- [CLI help and version](cli-help.md): how `--help` and `--version` are generated from the command registry.
 
 ## Plugins
 

@@ -41,6 +41,9 @@ test("record resolves the key prefix, normalizes Ids and combines data in bounde
   assert.equal((await record()).id, id);
   assert.equal(calls.global, 1);
   assert.equal(calls.describes.length, 2);
+  assert.equal((await record({ fresh: true })).id, id);
+  assert.equal(calls.global, 2);
+  assert.deepEqual(calls.describes, ["Account", "Case", "Account", "Case"]);
 });
 
 test("invalid and unknown Ids fail before record fetch, with Salesforce errors preserved", async t => {

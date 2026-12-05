@@ -10,8 +10,9 @@ project onboarding. For automatic rewriting, see
 [agent-hooks.md](agent-hooks.md).
 
 Source: `src/snippet.mjs` (block text and marker upsert), and the
-`agents-snippet` branch of `bin/sfd.mjs` (argument checks and file selection).
-The tips come from the `COMMANDS` table in `src/commands.mjs`, documented in
+`agents-snippet` adapter in `src/cli/agents-snippet.mjs` (argument checks and file
+selection). The tips come from each adapter's `agentTip`, `agentGroup` and
+`summary`, read through `COMMANDS` in `src/commands.mjs`; see
 [cli-help.md](cli-help.md). Tests: `test/snippet.test.mjs`. The command needs no
 org and never starts the daemon.
 
@@ -20,8 +21,8 @@ org and never starts the daemon.
 The block starts with `<!-- sfd:start -->` and ends with `<!-- sfd:end -->`. In
 between are a preamble, one bullet per command or command group, and a footer
 with the `sfd help <command>` pointer, the `-o` rule, the exit codes and the
-`sf … --json` fallback. The `help` entry in `COMMANDS` gets no bullet: its
-`agentTip` is not used. Run `sfd agents-snippet` to see the current text.
+`sf … --json` fallback. The `help` entry gets no bullet: `snippet()` filters it
+out, so its `agentTip` is not used. Run `sfd agents-snippet` to see the current text.
 
 The built-in block must stay at 15 lines or fewer (tested). Plugin commands
 use an additional budget of six per plugin and 20 overall; omitted commands
@@ -75,8 +76,10 @@ With `--write`, it takes at most one path. Anything else is a usage error
 
 ## Keeping it in sync
 
-- Change command wording in `COMMANDS`. Change the preamble or footer in
-  `src/snippet.mjs`. The footer's exit codes must match `bin/sfd.mjs`.
+- Change command wording in the adapter's `agentTip`, `agentGroup` or `summary`
+  (`src/cli/<name>.mjs`). Change the preamble or footer in `src/snippet.mjs`.
+  The footer's exit codes must match the top-level `USAGE` in `bin/sfd.mjs`
+  (0 to 4).
 - When the command list changes, update the README command table and the
   "Using sfd with coding agents" section. Other steps for adding a command are
   in [cli-help.md](cli-help.md#keeping-it-in-sync).

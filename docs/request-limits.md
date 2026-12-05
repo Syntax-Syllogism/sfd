@@ -6,8 +6,8 @@ description: "How sfd bounds Salesforce API fan-out, retries reads that hit a re
 How sfd bounds Salesforce API fan-out, retries read calls that hit a request
 limit, and reports the last-seen API usage per org. Source: `src/limit.mjs`
 (`limiter`, `withBackoff`, `LIMIT_ERRORS`), `src/org-session.mjs` (`withConn`),
-`src/impact/source.mjs` (`impactSource`), `src/ops/` (`org-list.mjs`, `list-metadata.mjs`, `status.mjs`, `reload.mjs`), and the `status` branch of `run()`
-in `bin/sfd.mjs`. Tests: `test/limit.test.mjs`, and in `test/ops-org.test.mjs`,
+`src/impact/source.mjs` (`impactSource`), `src/ops/` (`org-list.mjs`, `list-metadata.mjs`, `status.mjs`, `reload.mjs`), and
+the `status` adapter in `src/cli/status.mjs` (the API usage line). Tests: `test/limit.test.mjs`, and in `test/ops-org.test.mjs`,
 `test/ops-metadata.test.mjs` and `test/org-session.test.mjs` the cases "org list holds timed-out slots until the work settles", "metadata
 listing bounds concurrent chunks" and "limit retries apply to reads and usage is
 reported and cleared".
@@ -47,8 +47,11 @@ The limit errors are `REQUEST_LIMIT_EXCEEDED`, `ConcurrentPerOrgLongTxn` and
   `1000 ms × 3^n × (0.7 + 0.6 × random)`, so about 1 s and then 3 s, each within
   ±30%.
 - Backed-off calls: `query`, `describe`, `org`, `listMetadataTypes`,
-  `listMetadata`, `tracking`, `logs`, `logGet`, and `rest` when the method is a
+  `listMetadata`, `tracking`, `logs`, `logGet`, `record` (limit errors that
+  escape its optional reads), and `rest` when the method is a
   read, plus Dev Hub `ScratchOrgInfo` queries in `org list`.
+- `impact` backs off each API call in `impactSource`. The overall impact
+  collection runs once per session attempt.
 - Not backed off: `apex`, `deploy`, `retrieve`, `rest` writes, and `test`
   (`backoff: false`, since Apex test execution polls on its own). The non-scratch
   `org list --status` refresh checks do not back off; a limit error there becomes

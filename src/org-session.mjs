@@ -18,6 +18,7 @@ import { ensureTrace, isSessionError, serial } from "./sf-util.mjs";
 /** @typedef {import("./types.js").WithConnOptions} WithConnOptions */
 
 const KNOWN_TYPES = new Set(["scratch", "sandbox", "production"]);
+export const DESCRIBE_TTL = 10 * 60 * 1000;
 
 /** @param {string} home */
 export function authStamp(home) {
@@ -71,7 +72,7 @@ export function rwlock() {
  * @property {any} core The loaded `@salesforce/core` module.
  * @property {string} home
  * @property {NodeJS.ProcessEnv} env
- * @property {() => number} [now] Clock used for impact metadata expiry.
+ * @property {() => number} [now] Clock used for describe and impact cache expiry.
  * @property {(username?: string) => void} [onAuthChanged]
  */
 /**
@@ -102,13 +103,13 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     } catch (e) { console.error(`sfd: could not write org types: ${e.message}`); }
   }
   // Seed from the file an earlier daemon wrote, so a restart does not discard
-  // known types. Only known types are kept; alias entries are re-checked
-  // against the current alias file before first use (pruneAliases).
+  // known types. Alias identities are re-checked against the current alias
+  // file before first use (pruneAliases).
   try {
     const saved = JSON.parse(readFileSync(join(runtimeDir(), "org-types.json"), "utf8"));
     for (const [key, value] of Object.entries(saved ?? {})) if (key !== "$usernames" && KNOWN_TYPES.has(value)) cachedTypes[key] = value;
     for (const [alias, username] of Object.entries(saved?.$usernames ?? {})) {
-      if (typeof username === "string" && alias in cachedTypes) cachedUsernames[alias] = username;
+      if (typeof username === "string") cachedUsernames[alias] = username;
       else delete cachedTypes[alias];
     }
   } catch { /* No earlier cache, or an unreadable one. */ }
@@ -140,9 +141,9 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
   }
   /** @type {Map<string | undefined, Map<string, Promise<MetadataTypeInfo[]>>>} */
   const typeCache = new Map();
-  /** @type {Map<string | undefined, Map<string, Promise<any>>>} Raw Salesforce describes. */
+  /** @type {Map<string | undefined, Map<string, {at: number, promise: Promise<any>}>>} Raw Salesforce describes. */
   const sobjectCache = new Map();
-  /** @type {Map<string | undefined, Map<string, Promise<import("./types.js").GlobalDescribe>>>} */
+  /** @type {Map<string | undefined, Map<string, {at: number, promise: Promise<import("./types.js").GlobalDescribe>}>>} */
   const globalCache = new Map();
   const impactCache = createImpactCache(now);
   /** @type {Map<string | undefined, Trace & { userId: string }>} */
@@ -277,26 +278,41 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     }
   }
 
-  /** @param {string | undefined} alias */
-  async function orgType(alias) {
-    const org = await getOrg(alias);
+  /** @type {import("./types.js").OrgSession["orgType"]} */
+  async function orgType(alias, resolvedOrg) {
+    const org = resolvedOrg ?? await getOrg(alias);
     const username = org.getUsername();
-    if (!safetyTypes.has(username)) {
-      const pending = (async () => {
+    let pending = safetyTypes.get(username);
+    if (!pending) {
+      pending = (async () => {
         try {
           const auth = await core.AuthInfo.create({ username });
           const fields = auth.getFields();
           if (fields.expirationDate || fields.devHubUsername) return "scratch";
-          const result = await withConn(alias, conn => conn.query("SELECT IsSandbox, OrganizationType, TrialExpirationDate FROM Organization"), { retry: true });
-          const row = result.records?.[0];
+          const result = await withConn(alias, (conn, current) => {
+            if (current.getUsername() !== username) return undefined;
+            return conn.query("SELECT IsSandbox, OrganizationType, TrialExpirationDate FROM Organization");
+          }, { retry: true });
+          const row = result?.records?.[0];
           return row?.IsSandbox === true ? "sandbox" : row?.IsSandbox === false ? "production" : "unknown";
         } catch { return "unknown"; }
       })();
       safetyTypes.set(username, pending);
     }
-    const type = /** @type {string} */ (await safetyTypes.get(username));
-    cachedTypes[username] = type;
-    if (alias) { cachedTypes[alias] = type; cachedUsernames[alias] = username; }
+    const type = await pending;
+    if (safetyTypes.get(username) !== pending) return type;
+    if (type === "unknown") {
+      safetyTypes.delete(username);
+    } else {
+      cachedTypes[username] = type;
+    }
+    // Keep alias identities available for username policy overrides, even
+    // when the current request could not classify the org.
+    if (alias && alias !== username && usernames.get(alias) === username) {
+      cachedUsernames[alias] = username;
+      if (Object.hasOwn(cachedTypes, username)) cachedTypes[alias] = cachedTypes[username];
+      else delete cachedTypes[alias];
+    }
     persistOrgTypes();
     return type;
   }
@@ -323,7 +339,7 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
 
   /**
    * @template T
-   * @param {Map<string | undefined, Map<string, Promise<T>>>} cache
+   * @param {Map<string | undefined, Map<string, {at: number, promise: Promise<T>}>>} cache
    * @param {string | undefined} alias
    * @param {string} key
    * @param {() => Promise<T>} load
@@ -331,12 +347,13 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
   function describeOnce(cache, alias, key, load) {
     let entries = cache.get(alias);
     if (!entries) cache.set(alias, entries = new Map());
+    const at = now();
     const cached = entries.get(key);
-    if (cached) return cached;
-    const pending = load();
-    entries.set(key, pending);
-    pending.catch(() => { if (entries.get(key) === pending) entries.delete(key); });
-    return pending;
+    if (cached && at - cached.at < DESCRIBE_TTL) return cached.promise;
+    const entry = { at, promise: load() };
+    entries.set(key, entry);
+    entry.promise.catch(() => { if (entries.get(key) === entry) entries.delete(key); });
+    return entry.promise;
   }
 
   /** @type {import("./types.js").OrgSession["describeSObject"]} */

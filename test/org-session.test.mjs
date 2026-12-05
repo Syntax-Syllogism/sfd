@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fixture, logFixture, metadataFixture } from "./fixtures/sf-modules.mjs";
+import { DESCRIBE_TTL } from "../src/org-session.mjs";
 
 test("session expiry retries once; other errors do not retry", async () => {
   for (const code of ["INVALID_SESSION_ID", "INVALID_AUTH_HEADER", "OTHER"]) {
@@ -37,7 +38,7 @@ test("session expiry does not repeat writes and invalidates the connection", asy
       // Fail after the retrieve is submitted, during polling.
       state.retrievePoll = fail;
     }
-    const args = operation === "rest" ? { method: "POST" } : operation === "retrieve" ? { metadata: ["ApexClass:Foo"] } : {};
+    const args = operation === "rest" ? { method: "POST", url: "/limits" } : operation === "retrieve" ? { metadata: ["ApexClass:Foo"] } : {};
     await assert.rejects(handlers[operation](args), error => {
       assert.equal(error.name, "SessionExpired");
       assert.equal(error.errorCode, "INVALID_SESSION_ID");
@@ -56,7 +57,7 @@ test("session expiry does not repeat writes and invalidates the connection", asy
 });
 
 test("read describe and REST methods retry once, including default method classification", async () => {
-  for (const [operation, args] of [["describe", { raw: true }], ["rest", { method: "GET" }], ["rest", { method: "HEAD" }], ["rest", {}]]) {
+  for (const [operation, args] of [["describe", { raw: true }], ["rest", { method: "GET", url: "/limits" }], ["rest", { method: "HEAD", url: "/limits" }], ["rest", { url: "/limits" }]]) {
     const { handlers, conn } = fixture();
     let attempts = 0;
     const read = async () => {
@@ -68,6 +69,48 @@ test("read describe and REST methods retry once, including default method classi
     await handlers[operation](args);
     assert.equal(attempts, 2);
   }
+});
+
+test("REST rejects other origins and disables redirects on accepted URLs", async () => {
+  const { handlers, conn } = fixture();
+  const requests = [];
+  conn.request = async ({ url }, options) => requests.push({ url, options });
+  for (const url of ["https://other.example/limits", "//other.example/limits", "http://org.example/limits",
+    "limits", "blob:https://org.example/id", "https://name@org.example/limits"]) {
+    await assert.rejects(handlers.rest({ url }), { name: "UsageError" });
+  }
+  assert.deepEqual(requests, []);
+  const accepted = ["/services/data/v67.0/limits", `${conn.instanceUrl}/services/data/v67.0/limits`];
+  for (const url of accepted) await handlers.rest({ url });
+  assert.deepEqual(requests, accepted.map(url => ({ url, options: { followRedirect: false } })));
+});
+
+test("sObject describes expire and --fresh clears entries for the same login", async () => {
+  let now = 0;
+  const { handlers, conn } = fixture({ now: () => now });
+  let reads = 0;
+  conn.describe = async () => ({ reads: ++reads });
+  const describe = options => handlers.describe({ org: "dev", sobject: "Account", raw: true, ...options });
+  assert.equal((await describe()).reads, 1);
+  assert.equal((await describe({ org: "also-dev" })).reads, 2);
+  now += DESCRIBE_TTL - 1;
+  assert.equal((await describe()).reads, 1);
+  now++;
+  assert.equal((await describe()).reads, 3);
+  assert.equal((await describe({ org: "also-dev", fresh: true })).reads, 4);
+  assert.equal((await describe()).reads, 5);
+});
+
+test("unknown org types are retried and are never persisted", async () => {
+  const { handlers, conn, state, home } = fixture();
+  state.authFields = {};
+  conn.query = async () => { throw new Error("organization query unavailable"); };
+  assert.equal((await handlers.org({ org: "dev" })).type, "unknown");
+  const file = join(home, "runtime", "org-types.json");
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { $usernames: { dev: "fixture" } });
+  conn.query = async () => ({ records: [{ IsSandbox: true }] });
+  assert.equal((await handlers.org({ org: "dev" })).type, "sandbox");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).dev, "sandbox");
 });
 
 test("org creation session failure retries before a write starts", async () => {

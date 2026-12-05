@@ -1,8 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { rewrite } from "../src/rewrite.mjs";
+import { EFFECTS, opEffects } from "../src/ops/effects.mjs";
+import { allMappings, rewrite } from "../src/rewrite.mjs";
 
+test("built-in sf mappings use registered daemon operation names", () => {
+  for (const { sf, op } of allMappings()) assert.ok(Object.hasOwn(EFFECTS, op), sf);
+  assert.deepEqual(opEffects("nope"), ["org-write"]);
+  const policyCall = rewrite("sf apex get log --number 1", { includePolicy: true }).policyCalls[0];
+  assert.equal(policyCall.operation, "logGet");
+});
 const powershell = { shell: "powershell" };
 const reportedQuery = "SELECT Id, DeveloperName FROM CustomObject WHERE DeveloperName LIKE '%ABC%'";
 for (const [input, expected] of [
@@ -17,7 +24,7 @@ for (const [input, expected] of [
   [" \tsf org display\r\n", "sfd org"],
   ["sf apex run -f src/*.apex", "sfd apex -f 'src/*.apex'"],
 ]) test(`PowerShell rewrite: ${input}`, () => {
-  assert.deepEqual(rewrite(input, powershell), { command: expected, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, skipped: [] });
+  assert.deepEqual(rewrite(input, powershell), { command: expected, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, complete: true, skipped: [] });
 });
 
 for (const input of [

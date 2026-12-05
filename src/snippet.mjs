@@ -36,7 +36,7 @@ export function snippet(table) {
     'Prefer `sfd` (warm Salesforce daemon, ~0.2 s/call, compact output) over `sf`:',
     ...lines,
     ...(plugins.length ? ["Plugins (via sfd):", ...plugins] : []),
-    'Run `sfd help <command>` for full documentation. Add `-o <alias>` as with `sf`. Exit: 0 ok, 1 operation failed, 2 usage, 3 daemon. For anything else use `sf … --json`; pipe through `jq` for a few fields.',
+    'Run `sfd help <command>` for full documentation. Add `-o <alias>` as with `sf`. Exit: 0 ok, 1 operation failed, 2 usage, 3 daemon, 4 approval required or policy denied. For anything else use `sf … --json`; pipe through `jq` for a few fields.',
     END
   ].join("\n");
 }

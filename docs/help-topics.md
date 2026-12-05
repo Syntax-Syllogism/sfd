@@ -7,9 +7,10 @@ description: "sfd help shows command manuals and concept guides."
 contacts or starts the daemon.
 
 Source: `src/help-topics.mjs` (guide discovery, manual assembly, link rewriting,
-unknown-topic suggestions, the startup mapping check), the `help` branch of
-`run()` in `bin/sfd.mjs`, and the `help` entry and the `docs` fields in
-`src/commands.mjs`. Tests: `test/help-topics.test.mjs` (mappings, guide names,
+unknown-topic suggestions, the startup mapping check), the `help` adapter in
+`src/cli/help.mjs` (its `runEarly` parses the arguments), and the `docs` fields
+on each adapter in `src/cli/`, which `src/commands.mjs` passes through to
+`COMMANDS`. Tests: `test/help-topics.test.mjs` (mappings, guide names,
 section extraction, link rewriting) and `test/cli.test.mjs` (output, exit codes).
 
 ## Invocations
@@ -64,8 +65,8 @@ are.
 
 ## Command manuals
 
-A command's manual is built from its `COMMANDS` entry (`renderCommandManual()`).
-The sections, in order, are:
+A command's manual is built by `renderCommandManual(name, table)` from its
+`COMMANDS` entry and the plugin command table. The sections, in order, are:
 
 1. The usage block from `commandUsage()` (see [cli-help.md](cli-help.md)).
 2. `## Tips for agents` with the entry's `agentTip`, when it has one.
@@ -91,10 +92,11 @@ effects are refreshed by `sfd plugin list`; see [plugins.md](plugins.md).
 
 - New concept guide: add `docs/<name>.md` with an H1 and a one-line first
   paragraph. It is listed by `sfd help -a` with no other change.
-- New command documentation: add a `docs` entry to the command's `COMMANDS` row.
-  Prefer the one file that covers the command, so the manual stays short.
+- New command documentation: add a `docs` field to the command's adapter in
+  `src/cli/<name>.mjs`. Prefer the one file that covers the command, so the manual
+  stays short.
 - Name a guide so that it cannot match a command name. Otherwise
   `assertManualMappings()` throws, and `npm test` fails.
 - Run `npm test` before committing.
 - Keep [cli-help.md](cli-help.md) and this file in step when the help output or
-  the `help` branch changes.
+  the `help` adapter changes.

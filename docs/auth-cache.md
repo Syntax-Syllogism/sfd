@@ -22,19 +22,21 @@ race, scoped session error and cache-size cases). The soak case runs with
 | `traces` (TraceFlag state) | alias | yes | the same keys |
 | `typeCache` (metadata type lists) | alias | yes | the same keys |
 | Impact automation, Process Builder metadata, and `--graph` second-hop reads | alias, API version, target (for automation), and inactive flag; graph reads add the parent result's fetch time | yes | the same keys |
-| `sobjectCache`, `globalCache` (sObject describes) | alias, API version, and for individual describes the object and Tooling flag | yes | the same keys |
-| `safetyTypes`, `cachedTypes`, `cachedUsernames`, `org-types.json` | username | only on `sfd reload`; an auth change keeps known types and drops alias entries whose alias now names another username | no; org types are kept |
+| `sobjectCache`, `globalCache` (sObject describes, 10-minute TTL) | alias, API version, and for individual describes the object and Tooling flag | yes | the same keys |
+| `safetyTypes`, `cachedTypes`, `cachedUsernames`, `org-types.json` | username | only on `sfd reload`; an auth change keeps known types and drops alias entries whose alias now names another username. Unknown results expire immediately and are never persisted. | no; known org types are kept |
 | `apiUsage` (last-seen API usage) | alias or username | yes | no |
 | `StateAggregator` instance | process | yes | no |
 | `SfProject` instances | process | only through `clearProjects()` | not applicable |
-| Plugin worker connections | username | all of them | that username (or all, if the username is unknown) |
+| Plugin worker connections | username and requested API version | all of them | all versions for that username (or all connections if the username is unknown) |
 
 Auth-related clears go through `invalidate(scope)` so the lock and the plugin
-forwarding apply. A successful deploy that applies changes also clears the two
-sObject describe caches for the target alias and any cached aliases for the
-same username. This also clears impact results and Process Builder metadata.
-Validation-only deploys keep both caches. Impact entries expire after 10 minutes,
-and `sfd impact --fresh` clears the selected alias before fetching.
+forwarding apply. Successful deploys and plugin writes clear describe and
+impact caches for the target alias and any cached aliases for the same
+username. A deploy that stops polling without a result also clears these
+caches because the org job may still apply. Validation-only deploys keep both
+caches. Describe and impact entries expire after ten minutes.
+`sfd describe --fresh` and `sfd record --fresh` refresh the describes for
+the target username. `sfd impact --fresh` clears the selected alias before fetching.
 
 ## Scopes
 
@@ -127,11 +129,10 @@ Effects:
 
 `onAuthChanged(username?)` in the handlers goes to
 `supervisor.authChanged(username)`. The supervisor sends each live worker
-`{ t: "auth-changed", username }`. The worker deletes that username's cached
-connection, or clears all of them when no username is sent. Workers key their
-connections by org username, so the host and the worker agree on the key. The
-host never sends tokens. Invalidating plugin workers any further than this is
-out of scope.
+`{ t: "auth-changed", username }`. The worker deletes every cached API version
+for that username, or clears all connections when no username is sent. A call
+without a requested version uses a connection with the library's default.
+The host never sends tokens.
 
 ## SfProject guard
 

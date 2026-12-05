@@ -3,8 +3,8 @@ import { findProjectDir } from "../project.mjs";
 import { errorEnvelope, failure } from "./envelope.mjs";
 import { effectsExceeding } from "../../packages/sfd-plugin/validate.mjs";
 import { createRegistry } from "./registry.mjs";
-/** @param {{supervisor: ReturnType<typeof import('./supervisor.mjs').createSupervisor>, resolveOrg: (alias: string) => Promise<any>, projectQueue: (fn: () => Promise<any>) => Promise<any>, refreshAuth?: () => Promise<void>, policyCheck?: (input: any) => any, suggest?: (name: string, names: string[]) => string | undefined}} config */
-export function createPluginHandler({ supervisor, resolveOrg, projectQueue, refreshAuth = async () => {}, suggest = () => undefined, policyCheck = () => ({ decision: "allow" }) }) {
+/** @param {{supervisor: ReturnType<typeof import('./supervisor.mjs').createSupervisor>, resolveOrg: (alias: string) => Promise<any>, projectQueue: (fn: () => Promise<any>) => Promise<any>, refreshAuth?: () => Promise<void>, policyCheck?: (input: any) => any, suggest?: (name: string, names: string[]) => string | undefined, clearMetadata?: (alias: string, username: string) => void}} config */
+export function createPluginHandler({ supervisor, resolveOrg, projectQueue, refreshAuth = async () => {}, suggest = () => undefined, policyCheck = () => ({ decision: "allow" }), clearMetadata = () => {} }) {
   const registry = createRegistry(supervisor);
   /** @param {any} req @param {{emit?: (event: any) => void, signal?: AbortSignal}} [transport] */
   return async (req, { emit, signal } = {}) => {
@@ -38,6 +38,7 @@ export function createPluginHandler({ supervisor, resolveOrg, projectQueue, refr
         if (result.ok && result.plan && effectsExceeding(descriptor.effects, result.plan.effects).length) return failure("plan-exceeds-effects", "Plan exceeds declared effects ceiling");
         if (result.policyError) throw Object.assign(new Error(result.policyError.message), result.policyError);
         if (result.ok && result.plan && req.mode === "plan") result.policy = check(result.plan, true);
+        if (result.ok && org && descriptor.kind === "write" && req.mode !== "plan") clearMetadata(req.targetOrg, org.username);
         return result;
       };
       return descriptor.requiresProject ? await projectQueue(run) : await run();

@@ -37,12 +37,12 @@ version.
 | --- | --- | --- |
 | `sfd query "<soql>"` | SOQL, first 2,000 rows by default (`--no-limit` for all), `attributes` stripped. `--limit <n>` caps rows; `--csv` prints CSV. `--tooling`, `--all`, `--raw` for the unstripped result | `sf data query` |
 | `sfd apex [file]` | Anonymous Apex from a file, `-f`, or stdin. Prints `USER_DEBUG` and fatal lines; `--log` for the full log | `sf apex run` |
-| `sfd rest <path>` | REST call. `-X <method>`, `--body <json\|@file>` | `sf api request rest` |
+| `sfd rest <path>` | REST path or URL on the target org's instance. `-X <method>`, `--body <json\|@file>`. [Destination rules](docs/safety.md#rest-destinations) | `sf api request rest` |
 | `sfd list-metadata-types` | Supported metadata types, folder markers and child types; cached per org and API version | `sf org list metadata-types` |
 | `sfd list-metadata -m <Type>[,<Type>…]` | Live member names; `--details` for audit fields, `--folder <name>` for folder contents | `sf org list metadata` |
-| `sfd describe <sobject>` | Compact describe; `--raw` for the full one. `--tooling` | `sf sobject describe` |
+| `sfd describe <sobject>` | Compact describe. `--raw`, `--tooling`, `--fresh` | `sf sobject describe` |
 | `sfd impact <Object>[.<Field>]` | Save-time flows, triggers, validation rules and roll-ups in execution order, plus Agentforce actions that call the Apex or flows found. `--graph mermaid\|dot` shows component dependencies. `--op insert\|update\|delete`, `--inactive`, `--fresh`. [Impact](docs/impact.md) | |
-| `sfd record <id>` | Labeled fields, lookup names, modifier and recent field history. `--all-fields`, `--history <n>`, `--no-history`. [Record inspection](docs/record.md) | |
+| `sfd record <id>` | Labeled fields, lookup names, modifier and recent field history. `--all-fields`, `--history <n>`, `--no-history`, `--fresh`. [Record inspection](docs/record.md) | |
 | `sfd deploy -d <path> \| -m <Type[:Name]>` | Deploy source. `--check-only`, `-l <level>`, `-t <test>`, `-w <minutes>` | `sf project deploy start` |
 | `sfd retrieve [-d <path> \| -m <Type[:Name]> \| -x <package.xml>]` | Retrieve source; no selector pulls tracked remote changes. `--ignore-conflicts`, `-w <minutes>` | `sf project retrieve start` |
 | `sfd tracking [--local \| --remote] [--conflicts]` | List local, remote and conflicting source-tracked changes; `--conflicts` shows only conflicts | |
@@ -320,6 +320,10 @@ For local development, `npm run build` syntax-checks every source file,
 suite. sfd has no runtime dependencies. Its dev dependencies (TypeScript and
 `@types/node`) are only used for type checking. The Salesforce libraries come
 from your `sf` install.
+The Salesforce CLI contract job runs on Ubuntu with Node 22 on pull requests
+and weekly. It checks the installed library exports without an org. To check a
+local `sf` install, run `SFD_SF_CONTRACT=1 node --test test/sf-contract.test.mjs`.
+
 `npm run test:soak` runs the cache-bounds soak case with `--expose-gc`, which
 also checks heap growth; see [docs/auth-cache.md](docs/auth-cache.md#testing-and-soak).
 

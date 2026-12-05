@@ -115,7 +115,10 @@ or duplicate rules.
 Impact results and Process Builder metadata are cached in the daemon for ten
 minutes per org alias and API version. The same target result serves different
 `--op` values. Active-only and inactive-inclusive results have separate
-entries. Use `--fresh` to clear the selected alias. Reload and successful
-deploys clear the affected cached metadata. Cached results include Agentforce
+entries. Use `--fresh` to clear the selected alias. Reloads and metadata cache
+invalidations clear the affected entries. Cached results include Agentforce
 actions and topics. The two graph formats reuse the
 cached impact collection and the same second-hop reads.
+Reports with warnings from temporary failures such as timeouts, network
+errors or exhausted request-limit retries are returned for that call and
+refetched on the next one.

@@ -48,7 +48,7 @@ the rules do and do not match.
 | Agent | Settings file (user / `--project`) | Event | Tool matched | Response |
 | --- | --- | --- | --- | --- |
 | Claude Code | `~/.claude/settings.json` / `.claude/settings.json` | `PreToolUse` | `Bash` | Modified input and reason; Claude's normal permission flow is kept |
-| Codex CLI | `~/.codex/hooks.json` / `.codex/hooks.json` | `PreToolUse` | `Bash` | Modified input with `permissionDecision: "allow"` |
+| Codex CLI | `~/.codex/hooks.json` / `.codex/hooks.json` | `PreToolUse` | `Bash` | Modified input with `permissionDecision: "allow"` when every command is rewritten and policy allows it |
 | Gemini CLI | `~/.gemini/settings.json` / `.gemini/settings.json` | `BeforeTool` | `run_shell_command` | Modified input, no allow decision |
 
 Codex requires you to review and trust new or changed hooks with `/hooks`
@@ -56,6 +56,9 @@ before they can run. Its
 [hook contract](https://learn.chatgpt.com/docs/hooks) requires an allow decision
 with modified input; older Codex versions may not support rewriting. See also
 [Gemini's hook reference](https://geminicli.com/docs/hooks/reference/).
+
+Codex applies permission decisions to the whole line. The Codex hook leaves
+mixed lines, heredocs and shell redirections to the normal approval flow.
 
 ## Adapters
 
@@ -206,10 +209,10 @@ The rewriter skips these, and the agent runs the original command:
    PowerShell mode uses the same entries. `mapArgs` gets a value quoter from
    its caller (`quote` for POSIX, `quotePowerShell` for PowerShell), so a new
    mapping is available in both modes unless its values cannot be quoted safely.
-2. If the `sfd` subcommand is new, add it to `bin/sfd.mjs` first (`options`
-   and the request switch). Then add its entry to `COMMANDS` in
-   `src/commands.mjs`, which generates its `--help` line and its agent snippet
-   line.
+2. If the `sfd` subcommand is new, add a `CliCommand` adapter in
+   `src/cli/<name>.mjs` (`options`, `request` or `run`, and `agentTip`) and
+   register it in `src/cli/index.mjs`. The registry generates its `--help` line
+   and its agent snippet line. See [cli-help.md](cli-help.md#keeping-it-in-sync).
 3. Add rewrite cases to `test/rewrite.test.mjs`, including PowerShell cases
    beside the POSIX ones. Add adapter cases to
    `test/hooks.test.mjs` if the response shape changes. If the `--sf-json`

@@ -1,19 +1,28 @@
 import { asArray } from "../format.mjs";
-import { limiter, withBackoff } from "../limit.mjs";
+import { limiter, LIMIT_ERRORS, withBackoff } from "../limit.mjs";
 import { isSessionError, soqlString } from "../sf-util.mjs";
 
 export const ENTITY_FIELDS = "QualifiedApiName, DurableId, KeyPrefix, IsFieldHistoryTracked";
 const FIELD_FIELDS = "QualifiedApiName, DurableId, DataType, IsCalculated, IsFieldHistoryTracked, ReferenceTo, RelationshipName, NamespacePrefix";
 
 /** @typedef {Record<string, any>} Row Raw Tooling, REST or Metadata API row. */
-/** @typedef {{ warnings: string[], notes: string[] }} Report */
+/** @typedef {{ warnings: string[], notes: string[], transient?: boolean }} Report */
+
+const TRANSIENT_CODES = new Set([
+  "Timeout", "TimeoutError", "Aborted", "AbortError", "ABORT_ERR",
+  "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "UND_ERR_CONNECT_TIMEOUT"
+]);
 
 /** @template T @param {Report} report @param {string} label @param {() => Promise<T>} read */
 export async function partial(report, label, read) {
   try { return await read(); }
   catch (error) {
     if (isSessionError(error)) throw error;
-    report.warnings.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+    const message = error?.message ?? String(error);
+    const code = error?.errorCode ?? error?.code ?? error?.name;
+    if (LIMIT_ERRORS.has(code) || TRANSIENT_CODES.has(code) || TRANSIENT_CODES.has(error?.cause?.code) ||
+        /\b(?:fetch failed|timed?\s*out|timeout|operation aborted)\b/i.test(message)) report.transient = true;
+    report.warnings.push(`${label}: ${message}`);
     return undefined;
   }
 }

@@ -6,7 +6,7 @@ import { scratchDetails, soqlString, withDeadline } from "../sf-util.mjs";
 export default {
   name: "org", effects: EFFECTS.org, retry: "safe", project: false, policy: true,
   run: async ({ session, core, conn, org: o }, { org, raw }) => {
-    if (!raw) return { type: await session.orgType(org), alias: org, username: o.getUsername(), orgId: o.getOrgId(), instanceUrl: conn.instanceUrl, apiVersion: conn.getApiVersion() };
+    if (!raw) return { type: await session.orgType(org, o), alias: org, username: o.getUsername(), orgId: o.getOrgId(), instanceUrl: conn.instanceUrl, apiVersion: conn.getApiVersion() };
     const auth = await core.AuthInfo.create({ username: o.getUsername() });
     const fields = auth.getFields();
     const state = await core.StateAggregator.getInstance();

@@ -7,8 +7,10 @@ description: "sfd query: the row limit, the CSV layout, the output mode for each
 combination, the sf-compatible `--sf-json` envelope, and the truncation trailer.
 Source: `src/ops/query.mjs` (the `query` operation and its paging loop),
 `src/format.mjs` (`compactQuery`, `flattenRecord`, `toCsv`), `src/sf-json.mjs`
-(`sfJson.query`, `sfEnvelope`), `src/commands.mjs` (`DEFAULT_QUERY_LIMIT`), and
-`bin/sfd.mjs` (`queryLimit`, the query case in `run`, and the trailer). Tests:
+(`sfJson.query`, `sfEnvelope`), `src/cli/query.mjs` (the adapter: `request`,
+`render`, `shouldPrint` and `after`, which print the trailer), `src/cli/util.mjs`
+(`queryLimit`), and `src/cli/constants.mjs` (`DEFAULT_QUERY_LIMIT`, re-exported by
+`src/commands.mjs`). Tests:
 `test/ops-query-apex.test.mjs` (limit paging and slicing), `test/format.test.mjs`
 (`toCsv`, `flattenRecord`), `test/cli.test.mjs` (stdout and stderr by mode,
 `--limit` and `--no-limit` validation) and `test/sf-json.test.mjs`.
@@ -91,11 +93,12 @@ The `human` and `json` result formats are accepted and dropped, as described in
   `truncated` flag all live there.
 - CSV changes belong in `toCsv` or `flattenRecord` in `src/format.mjs`. Add a
   case to `test/format.test.mjs` for each new rule.
-- The trailer and output-mode rules are in `run` in `bin/sfd.mjs`. Keep the
-  stdout and stderr split as the table describes, and keep the README and
-  `USAGE` flags in sync.
-- The default cap is `DEFAULT_QUERY_LIMIT` in `src/commands.mjs`, and the help
-  summary is built from it. The figure 2,000 is also written literally in
+- The trailer and output-mode rules are in the `query` adapter
+  (`src/cli/query.mjs`: `render`, `shouldPrint` and `after`). Keep the stdout and
+  stderr split as the table describes. Keep the README and the adapter's
+  `summary` and `options` in sync.
+- The default cap is `DEFAULT_QUERY_LIMIT` in `src/cli/constants.mjs`, and the
+  adapter's help summary is built from it. The figure 2,000 is also written literally in
   `README.md`, this file, and `docs/agent-hooks.md`, so update those when the
   constant changes. `--sf-json` is never capped.
 

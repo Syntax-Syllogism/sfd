@@ -6,7 +6,8 @@ description: "sfd retrieve, sfd tracking, and how sfd deploy keeps source tracki
 `sfd retrieve`, `sfd tracking`, and how `sfd deploy` keeps source tracking in
 step. Source: `src/ops/retrieve.mjs`, `src/ops/tracking.mjs`, `src/ops/deploy.mjs`,
 `src/handlers.mjs` (the project queue), `src/format.mjs` (`summarizeChanges`, `summarizeRetrieve`,
-`formatRetrieve`, `formatTracking`), and `bin/sfd.mjs` (option checks).
+`formatRetrieve`, `formatTracking`), and the `deploy`, `retrieve` and `tracking`
+adapters in `src/cli/` (option checks).
 Tests: `test/ops-project.test.mjs`, `test/format.test.mjs`, `test/cli.test.mjs`.
 
 The Salesforce work is done by `@salesforce/source-deploy-retrieve` and
@@ -91,6 +92,10 @@ Deploy, retrieve and tracking share one queue inside the daemon (`projectQueue` 
 process-wide state, so these operations never run concurrently in one daemon,
 except for the orphaned library poll described below. Operations that do not
 touch the project (query, describe, REST, Apex, test) are not queued.
+
+When policy resolves a username, the daemon checks that username again when the
+operation reaches the front of the queue. If an alias changed while the
+operation waited, the operation fails with `org-changed` and exits 1.
 
 `SfProject.clearInstances()` is only called through `clearProjects()`, which
 throws unless the handler is running inside the queue. See

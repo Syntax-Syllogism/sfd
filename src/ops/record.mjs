@@ -185,10 +185,11 @@ async function fetchHistory(conn, describe, definitions, id, limit, warnings) {
 /** @type {import("../types.js").BuiltinOp<import("../types.js").RecordArgs>} */
 export default {
   name: "record", effects: EFFECTS.record, retry: "safe", project: false, policy: true,
-  run: async (ctx, { org, id, history: requestedHistory = 10 }) => {
+  run: async (ctx, { org, id, history: requestedHistory = 10, fresh }) => {
     if (typeof id !== "string" || !ID.test(id)) throw new UsageError("record needs a 15- or 18-character Salesforce Id.");
     if (!Number.isSafeInteger(requestedHistory) || requestedHistory < 0) throw new UsageError("--history must be a nonnegative integer.");
     const { conn, session } = ctx;
+    if (fresh) session.clearDescribes(org, ctx.org.getUsername());
     /** @type {string[]} */
     const warnings = [];
     const global = await session.describeGlobal(org, conn);

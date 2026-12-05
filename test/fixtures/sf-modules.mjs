@@ -6,21 +6,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHandlers } from "../../src/handlers.mjs";
 
-export function fixture() {
+export function fixture({ now } = {}) {
   const home = mkdtempSync(join(tmpdir(), "sfd-handler-"));
   const calls = { orgs: 0, clears: 0, builds: [], deploys: [], tracking: 0, payloads: [], runs: [], syncPayloads: [], syncRuns: [], retrieves: [], polls: [], trackingOptions: [], changes: [], deletes: 0, retrieveTracking: 0 };
   const messages = [];
   const state = { success: true, tracks: true, active: 0, maxActive: 0, size: 1, conflicts: [], rows: [], deletedFiles: [] };
-  const conn = { query: async () => ({ totalSize: 0, done: true, records: [] }) };
+  const conn = { instanceUrl: "https://org.example", getApiVersion: () => "67.0", query: async () => ({ totalSize: 0, done: true, records: [] }) };
   const projectFile = join(home, "sfdx-project.json");
   writeFileSync(projectFile, JSON.stringify({ sourceApiVersion: "66.0", packageDirectories: ["one"] }));
   let cachedProject;
   const modules = {
     "@salesforce/core": {
-      Org: { create: async ({ aliasOrUsername }) => { calls.orgs++; await state.createOrg?.(aliasOrUsername); return {
-        getUsername: () => state.username?.(aliasOrUsername) ?? "fixture", getOrgId: () => "org-id", getConnection: () => conn, tracksSource: async () => state.tracks
-      }; } },
-      AuthInfo: { create: async () => ({ getFields: () => ({ devHubUsername: "hub" }) }) },
+      Org: { create: async ({ aliasOrUsername }) => {
+        calls.orgs++;
+        await state.createOrg?.(aliasOrUsername);
+        const username = state.username?.(aliasOrUsername) ?? "fixture";
+        return {
+          getUsername: () => username, getOrgId: () => "org-id", getConnection: () => conn, tracksSource: async () => state.tracks
+        };
+      } },
+      AuthInfo: { create: async () => ({ getFields: () => state.authFields ?? { devHubUsername: "hub" } }) },
       StateAggregator: { clearInstanceAsync: async () => { calls.clears++; } },
       SfProject: {
         clearInstances: () => { cachedProject = undefined; },
@@ -78,7 +83,7 @@ export function fixture() {
       async runTestAsynchronous(...args) { state.beforeRun?.(); calls.runs.push(args); return await state.testRun?.() ?? state.testResult ?? { summary: {} }; }
     } }
   };
-  return { handlers: createHandlers(undefined, { home, log: message => messages.push(message), env: { SFD_RUNTIME_DIR: join(home, "runtime"), SFD_POLICY: join(home, "policy.json") }, load: name => {
+  return { handlers: createHandlers(undefined, { home, now, log: message => messages.push(message), env: { SFD_RUNTIME_DIR: join(home, "runtime"), SFD_POLICY: join(home, "policy.json") }, load: name => {
     assert.ok(modules[name], name); return modules[name];
   } }), conn, calls, state, home, projectFile, messages };
 }

@@ -103,3 +103,25 @@ test("unsafe runtime directory reports daemon error", { skip: process.platform =
   assert.match(result.stderr, /not a directory/);
   assert.doesNotMatch(result.stderr, /\n\s+at /);
 });
+
+test("call options set the timeouts for waits and health checks", async t => {
+  const env = environment();
+  delete env.SFD_TIMEOUT_SECONDS;
+  const server = net.createServer(conn => conn.once("data", () => conn.end('{"status":0,"result":null}\n')));
+  await new Promise(resolve => server.listen(paths(env).socket, resolve));
+  t.after(() => server.close());
+  const timer = t.mock.method(globalThis, "setTimeout");
+  const checkTimeout = async (args, options, timeoutMs) => {
+    timer.mock.resetCalls();
+    await call("probe", args, { env, autoStart: false, ...options });
+    assert.equal(timer.mock.calls[0].arguments[1], timeoutMs);
+  };
+
+  await checkTimeout({}, {}, 120_000);
+  await checkTimeout({}, { defaultWaitMinutes: 33 }, 2_040_000);
+  await checkTimeout({}, { defaultWaitMinutes: 60 }, 3_660_000);
+  await checkTimeout({ waitMinutes: 4 }, { defaultWaitMinutes: 60 }, 300_000);
+  await checkTimeout({}, { health: true }, 3_000);
+  await checkTimeout({}, { health: true, env: { ...env, SFD_TIMEOUT_SECONDS: "7" } }, 7_000);
+  await checkTimeout({ waitMinutes: 4 }, { defaultWaitMinutes: 60, env: { ...env, SFD_TIMEOUT_SECONDS: "7" } }, 7_000);
+});

@@ -66,7 +66,7 @@ export function createHandlers(root, { supervisor } = {}) {
         ? { compiled: false, success: false, diagnostic: [{ compileProblem: "Unexpected token", lineNumber: 1, columnNumber: 1 }] }
         : { compiled: true, success: true, logs: "x|USER_DEBUG|[1]|DEBUG|hi" };
     },
-    deploy: async ({ sourcePaths }) => ({ success: true, sourcePaths }),
+    deploy: async ({ sourcePaths, checkOnly }) => ({ success: true, sourcePaths, checkOnly }),
     retrieve: async args => {
       if (args.org === "untracked") throw Object.assign(new Error("retrieve needs -d, -m or -x on an org without source tracking."), { name: "UsageError" });
       return { ...args, success: args.org !== "conflict" || Boolean(args.ignoreConflicts), status: "Succeeded", files: [], warnings: [],
