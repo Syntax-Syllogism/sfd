@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-10
+
+### Changed
+
+- Documentation site no longer includes the evidence pages
+
 ## [0.10.1] - 2026-12-05
 
 ### Added
