@@ -32,7 +32,12 @@ Source tracking can report types the Metadata API cannot retrieve, such as the
 `SFD` DebugLevel that sfd creates for [trace flags](debug-logs.md). The server
 answers with an "Entity type ... is not available in this api version" warning.
 As in `sf`, sfd prints this as a warning and it does not make the retrieve fail.
-If a named component fails, the retrieve still fails with exit 1.
+
+On changes-only retrieves, an "Entity of type ... named ... cannot be found"
+message for the matching component appears under `warnings` in JSON and as a
+`!` line in text. The retrieve exits 0 if the API reports success and there
+are no other failures. Other component failures and missing components in
+selector retrieves still exit 1.
 
 Selector retrieves merge into the project. New components go to the project's
 default package directory.
@@ -57,8 +62,8 @@ The JSON output lists each conflict under `conflicts`.
 
 Refusals are checked before any file is written, so a refused retrieve leaves
 the project unchanged. After a successful retrieve on a tracked org, sfd calls
-`updateTrackingFromRetrieve`, so the next changes-only run does not report the
-same files again.
+`updateTrackingFromRetrieve`. Components the API could not find can still
+appear in `sfd tracking --remote`.
 
 ## Tracking
 

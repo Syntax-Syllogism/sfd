@@ -168,6 +168,26 @@ test("retrieve handles remote changes, deletions, empty sets and non-tracked org
   await assert.rejects(handlers.retrieve({ projectDir: home }), { name: "UsageError" });
 });
 
+test("retrieve warns about missing components only without a selector and still updates tracking", async () => {
+  const { handlers, state, calls, home } = fixture();
+  const problem = "Entity of type 'ApexClass' named 'Missing' cannot be found";
+  state.retrieveFiles = [{ state: "Failed", type: "ApexClass", fullName: "Missing", error: problem }];
+
+  const changes = await handlers.retrieve({ projectDir: home });
+  assert.equal(changes.success, true);
+  assert.deepEqual(changes.files, []);
+  assert.deepEqual(changes.warnings, [{ fileName: "", problem }]);
+  assert.equal(calls.retrieveTracking, 1);
+
+  for (const selector of [{ metadata: ["ApexClass:Missing"] }, { sourcePaths: ["/classes"] }, { manifest: "/package.xml" }]) {
+    const explicit = await handlers.retrieve({ projectDir: home, ...selector });
+    assert.equal(explicit.success, false);
+    assert.equal(explicit.files[0].problem, problem);
+    assert.deepEqual(explicit.warnings, []);
+  }
+  assert.equal(calls.retrieveTracking, 4);
+});
+
 test("tracking resolves status rows, filters origins, includes deletions and reports conflicts", async () => {
   const { handlers, state, calls, home } = fixture();
   state.rows = [

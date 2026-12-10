@@ -386,21 +386,35 @@ export function summarizeChanges(changes, projectDir, state) {
   return [...new Map(files.map(f => [JSON.stringify([f.state, f.type, f.fullName, f.path, f.problem]), f])).values()];
 }
 
+const RETRIEVE_NOT_FOUND = /^Entity of type '([^']+)' named '([^']+)' cannot be found/;
+
 /**
  * @param {any} result
  * @param {string} projectDir
+ * @param {{ changesOnly?: boolean }} [options]
  */
-export function summarizeRetrieve(result, projectDir) {
+export function summarizeRetrieve(result, projectDir, { changesOnly = false } = {}) {
   const response = result.response;
+  const warnings = [...asArray(response.messages)];
   // Source tracking can list types the Metadata API cannot retrieve, such as the DebugLevel sfd creates for
   // trace flags. The server answers with an anonymous "Failed" entry that repeats a package.xml warning; sf
   // still reports success, so keep it as a warning only and not as a failed component.
   const files = summarizeChanges(result.getFileResponses(), projectDir)
-    .filter(f => !(!f.type && !f.fullName && /^Entity type '[^']+' is not available in this api version/.test(f.problem ?? "")));
+    .filter(f => {
+      if (!f.type && !f.fullName && /^Entity type '[^']+' is not available in this api version/.test(f.problem ?? "")) return false;
+      if (!changesOnly || f.state !== "Failed") return true;
+      const missing = RETRIEVE_NOT_FOUND.exec(f.problem ?? "");
+      if (!missing || missing[1] !== f.type || missing[2] !== f.fullName) return true;
+      // SDR normally builds this failed row from a warning already in response.messages.
+      if (!warnings.some(w => (typeof w === "string" ? w : w?.problem) === f.problem)) {
+        warnings.push({ fileName: f.path ?? "", problem: f.problem });
+      }
+      return false;
+    });
   return {
     success: Boolean(response.success) && !files.some(f => f.state === "Failed" || f.problem),
     status: response.status, id: response.id, files,
-    warnings: asArray(response.messages), conflicts: /** @type {any[]} */ ([]), errorMessage: response.errorMessage
+    warnings, conflicts: /** @type {any[]} */ ([]), errorMessage: response.errorMessage
   };
 }
 

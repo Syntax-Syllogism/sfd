@@ -48,7 +48,10 @@ export function fixture({ now } = {}) {
           await state.retrievePoll?.();
           await new Promise(resolve => setTimeout(resolve, 5));
           state.active--;
-          return { response: { success: state.success, status: state.success ? "Succeeded" : "Failed" }, getFileResponses: () => [] };
+          return {
+            response: { success: state.success, status: state.success ? "Succeeded" : "Failed" },
+            getFileResponses: () => state.retrieveFiles ?? []
+          };
         } };
       }, deploy: async options => {
         calls.deploys.push(options);

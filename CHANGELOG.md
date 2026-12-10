@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-10
+
+### Fixed
+
+- Report tracked components the Metadata API cannot find as warnings on changes-only `sfd retrieve`. In JSON, these entries appear in `warnings`
+
 ## [0.10.2] - 2026-12-10
 
 ### Changed

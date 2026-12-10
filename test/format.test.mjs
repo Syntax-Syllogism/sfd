@@ -146,6 +146,72 @@ test("retrieve summaries preserve relative files, failures and warnings; renderi
   assert.match(allFailedOk, /^FAILED dev\n/);
 });
 
+const missingBundleName = "fragment_space/DefaultWidgetSpace";
+const missingBundleProblem = `Entity of type 'DigitalExperienceBundle' named '${missingBundleName}' cannot be found`;
+const missingBundle = { state: "Failed", type: "DigitalExperienceBundle", fullName: missingBundleName, error: missingBundleProblem };
+const retrievedClass = { state: "Created", type: "ApexClass", fullName: "Foo" };
+
+test("changes-only retrieve adds a warning for a matching missing component", () => {
+  const summary = summarizeRetrieve({
+    response: { success: true, status: "Succeeded", id: "09S" },
+    getFileResponses: () => [missingBundle, retrievedClass]
+  }, "/project", { changesOnly: true });
+
+  assert.equal(summary.success, true);
+  assert.deepEqual(summary.files.map(f => f.fullName), ["Foo"]);
+  assert.deepEqual(summary.warnings, [{ fileName: "", problem: missingBundleProblem }]);
+  assert.equal(formatRetrieve(summary, "dev"), `Retrieved 1 files from dev (09S)\n  + ApexClass Foo\n  ! ${missingBundleProblem}`);
+});
+
+test("changes-only retrieve reuses the server warning when every component is missing", () => {
+  const warning = { fileName: "unpackaged/package.xml", problem: missingBundleProblem };
+  const result = {
+    response: { success: true, status: "Succeeded", messages: [warning] },
+    getFileResponses: () => [missingBundle]
+  };
+  const summary = summarizeRetrieve(result, "/project", { changesOnly: true });
+
+  assert.equal(summary.success, true);
+  assert.deepEqual(summary.files, []);
+  assert.deepEqual(summary.warnings, [warning]);
+  assert.equal(formatRetrieve(summary, "dev"), `Retrieved 0 files from dev\n  ! ${missingBundleProblem}`);
+
+  result.response.success = false;
+  assert.equal(summarizeRetrieve(result, "/project", { changesOnly: true }).success, false);
+});
+
+test("changes-only retrieve still fails when a missing component accompanies a real failure", () => {
+  const summary = summarizeRetrieve({
+    response: { success: true, status: "Succeeded" },
+    getFileResponses: () => [
+      missingBundle, retrievedClass, { state: "Failed", type: "ApexClass", fullName: "Broken", problem: "Invalid source" }
+    ]
+  }, "/project", { changesOnly: true });
+
+  assert.equal(summary.success, false);
+  assert.equal(formatRetrieve(summary, "dev"), [
+    "PARTIAL: retrieved 1 files from dev; 1 failed", "  + ApexClass Foo",
+    "  ✖ ApexClass Broken: Invalid source", `  ! ${missingBundleProblem}`
+  ].join("\n"));
+});
+
+test("retrieve keeps missing components as failures for selectors or mismatched messages", () => {
+  for (const [file, changesOnly] of [
+    [missingBundle, false],
+    [{ ...missingBundle, fullName: "Other" }, true],
+    [{ ...missingBundle, type: "Other" }, true]
+  ]) {
+    const summary = summarizeRetrieve({
+      response: { success: true },
+      getFileResponses: () => [file]
+    }, "/project", { changesOnly });
+
+    assert.equal(summary.success, false);
+    assert.deepEqual(summary.warnings, []);
+    assert.equal(formatRetrieve(summary, "dev"), `FAILED dev\n  ✖ ${file.type} ${file.fullName}: ${missingBundleProblem}`);
+  }
+});
+
 test("retrieve conflict refusal and empty results are compact", () => {
   assert.equal(formatRetrieve({ success: true, message: "No remote changes to retrieve.", files: [], conflicts: [], warnings: [] }, "dev"), "No remote changes to retrieve.");
   const result = formatRetrieve({ success: false, files: [], warnings: [], conflicts: [

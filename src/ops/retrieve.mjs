@@ -50,7 +50,7 @@ export default {
       () => disconnected(warn, "retrieve", org, `retrieve ${retrieve.id ?? "(id unavailable)"}; source tracking not updated for retrieve ${retrieve.id ?? "(id unavailable)"}`));
     throwIfAborted(signal);
     if (st && result.response.success) await st.updateTrackingFromRetrieve(result);
-    const summary = summarizeRetrieve(result, projectDir);
+    const summary = summarizeRetrieve(result, projectDir, { changesOnly });
     summary.files.unshift(...summarizeChanges(deletedFiles, projectDir));
     return summary;
   }
