@@ -1,6 +1,6 @@
 ---
 title: Agent snippet
-description: "sfd agents-snippet prints a short Markdown block that tells coding agents to prefer sfd over sf."
+description: "Install the sfd project instructions and skill, or print a compact Markdown reference for coding agents."
 ---
 
 `sfd agents-snippet` prints a short Markdown block that tells coding agents to
@@ -9,12 +9,46 @@ prefer `sfd` over `sf`. With `--write`, it keeps that block in a project's
 project onboarding. For automatic rewriting, see
 [agent-hooks.md](agent-hooks.md).
 
-Source: `src/snippet.mjs` (block text and marker upsert), and the
+Source: `src/snippet.mjs` (block text and marker upsert), `src/snippet-file.mjs`
+(file reads and atomic writes, shared with `agents install`), and the
 `agents-snippet` adapter in `src/cli/agents-snippet.mjs` (argument checks and file
-selection). The tips come from each adapter's `agentTip`, `agentGroup` and
-`summary`, read through `COMMANDS` in `src/commands.mjs`; see
+selection). `agents install` is the adapter in `src/cli/agents-install.mjs`, and
+the installer it runs is `src/agents-install.mjs`. The tips come from each
+adapter's `agentTip`, `agentGroup` and `summary`, read through `COMMANDS` in
+`src/commands.mjs`; see
 [cli-help.md](cli-help.md). Tests: `test/snippet.test.mjs`. The command needs no
 org and never starts the daemon.
+
+## Installing project guidance
+
+Run `sfd agents install [--agent <id>] [--yes]` from the target project. Setup
+uses the nearest parent containing `sfdx-project.json` or the current directory
+if it is outside a Salesforce project. To install into another project, change
+into that directory and run the command there.
+
+`--agent` selects a Vercel skills agent ID such as `codex` or `claude-code`.
+`--yes` skips the installer prompts. Otherwise skills handles agent selection
+and confirmation interactively. Use Node.js 22.20 or newer with npm and
+`npx` on PATH. The first run may need npm registry access. Help and setup
+work without a Salesforce login or daemon.
+
+The command copies the bundled `sfd` skill (`skills/sfd/SKILL.md`, shipped in
+the npm package) into the agent's project skills
+directory, for example `.agents/skills/sfd/SKILL.md` for Codex or
+`.claude/skills/sfd/SKILL.md` for Claude Code. It then writes the
+`<!-- sfd:start -->` block in `AGENTS.md`. Each rerun refreshes the same
+skill copy and managed block. Setup preserves other instructions, newline
+style and file permissions. It validates existing instructions as UTF-8
+before starting skills, then re-reads them before atomically replacing the
+file. If an instructions write fails after the skill was installed, fix the
+reported file error and rerun setup.
+
+Setup pins Vercel skills to `1.11.0` in `src/agents-install.mjs`. Its
+`add` options select the bundled skill, enforce project and copy mode, and
+disable installer config, lockfile writes and Git ignore edits. To update the
+pin, check the candidate's `npx --yes skills@<version> add --help`, verify the
+interactive result messages, and smoke-test setup and a rerun with the packed
+sfd executable in a clean project. See the [Vercel skills CLI reference](https://github.com/vercel-labs/skills/blob/v1.11.0/docs/commands.md).
 
 ## Output
 
@@ -53,7 +87,11 @@ tip cannot prevent the snippet from rendering.
   current directory outside a project). It is the first existing `AGENTS.md`,
   then `CLAUDE.md`. If neither exists, `AGENTS.md` is created.
 
-`upsertSnippet(text, block)` in `src/snippet.mjs` applies these rules:
+`upsertSnippet(text, block, preserveWhitespace)` in `src/snippet.mjs` applies these
+rules. `agents install` passes `preserveWhitespace` as true, which also makes the
+block use the file's first newline style (CRLF or LF) and, when appending, keeps
+the existing text and trailing whitespace, adding only the newlines needed to
+separate the block from it:
 
 - Both markers present, start before end: only that range (markers included) is
   replaced. Every other byte is kept.

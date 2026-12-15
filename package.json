@@ -1,6 +1,6 @@
 {
   "name": "@syntax-syllogism/sfd",
-  "version": "0.10.3",
+  "version": "0.11.0",
   "description": "Warm Salesforce CLI daemon: SOQL, anonymous Apex, REST, describe, deploy, and Apex tests without sf startup cost.",
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "bin/sfd.mjs",
     "src",
     "docs",
+    "skills/sfd/SKILL.md",
     "CHANGELOG.md",
     "README.md",
     "LICENSE",

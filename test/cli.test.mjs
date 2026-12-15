@@ -66,6 +66,18 @@ test("help lists commands and guides and renders command manuals without startin
   assert.equal(existsSync(join(runtime, "sfd.pid")), false);
 });
 
+test("agent setup help shows project instructions without an org or npx", () => {
+  const manual = sfd(["help", "agents", "install"]);
+  const short = sfd(["agents", "install", "--help"]);
+  for (const result of [manual, short]) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Usage: sfd agents install \[--agent <id>\] \[--yes\]/);
+    assert.doesNotMatch(result.stdout, /--target-org|--json/);
+  }
+  assert.match(manual.stdout, /sfdx-project\.json/);
+  assert.match(manual.stdout, /\.agents\/skills\/sfd\/SKILL\.md/);
+});
+
 test("discover manual and short help list the supported flags in their usage", () => {
   const manual = sfd(["help", "discover"]);
   const short = sfd(["discover", "--help"]);

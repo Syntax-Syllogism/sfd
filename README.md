@@ -53,6 +53,7 @@ version.
 | `sfd org` | Resolved username, org id, instance URL and API version | `sf org display` |
 | `sfd hook <agent>`, `check`, `install`, `uninstall` | Agent integration: rewrite `sf` commands before an agent runs them. See [docs/agent-hooks.md](docs/agent-hooks.md) | |
 | `sfd agents-snippet [--write [file]]` | Print agent instructions, or write them into `AGENTS.md` or `CLAUDE.md`. See [Using sfd with coding agents](#using-sfd-with-coding-agents) | |
+| `sfd agents install [--agent <id>] [--yes]` | Install the project instructions and bundled sfd skill | |
 | `sfd discover [--since 30d] [--agent claude\|codex\|gemini]… [--project <path>] [--top 10] [--all] [--json] [-h\|--help]` | Report missed sfd opportunities and adoption from local agent transcripts. See [docs/discover.md](docs/discover.md) | |
 | `sfd op <id> [--options-json <json\|@file\|->] [--plan]` | Run a plugin operation or preview its plan; `--quiet` suppresses progress | |
 | `sfd plugin list [--json]` | Plugins, operations, effects and worker memory | |
@@ -257,6 +258,22 @@ and all three agents are scanned by default. Time and output-token savings are
 estimates from observed timings and output sizes; they are never extrapolated.
 The stores read, how each call is classified, the JSON shape and the limits are
 described in [docs/discover.md](docs/discover.md).
+
+Run `sfd agents install` to add the managed block to `AGENTS.md` and copy the
+bundled `sfd` skill into the selected agent's project skills directory. From
+a Salesforce project subdirectory, setup uses the nearest directory with
+`sfdx-project.json`. Outside a Salesforce project, it uses the current directory.
+To set up another project, change into its directory first.
+
+```bash
+cd "/path/to/another project"
+sfd agents install --agent codex --yes
+```
+
+Setup uses `npx` from Node.js 22.20 or newer with npm and needs registry access
+on the first run unless the installer is cached. An authenticated org and a
+running daemon are unnecessary. See [agent setup](docs/agents-snippet.md#installing-project-guidance)
+for the installer version, artifacts and retry behavior.
 
 The agent reference includes metadata type discovery and member listing alongside
 query, record, impact, source and log operations. Print a compact command reference with

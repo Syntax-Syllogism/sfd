@@ -44,11 +44,18 @@ export function snippet(table) {
 /**
  * @param {string} text
  * @param {string} block
+ * @param {boolean} [preserveWhitespace] Keep the existing newline style and trailing whitespace.
  */
-export function upsertSnippet(text, block) {
+export function upsertSnippet(text, block, preserveWhitespace = false) {
+  const newline = preserveWhitespace && text.match(/\r?\n/)?.[0] === "\r\n" ? "\r\n" : "\n";
+  block = block.replaceAll("\n", newline);
   const start = text.indexOf(START);
   const end = text.indexOf(END);
   if (start === -1 && end === -1) {
+    if (preserveWhitespace) {
+      const gap = !text || text.endsWith(newline.repeat(2)) ? "" : text.endsWith(newline) ? newline : newline.repeat(2);
+      return text + gap + block + newline;
+    }
     const prefix = text.replace(/\s+$/, "");
     return `${prefix ? `${prefix}\n\n` : ""}${block}\n`;
   }

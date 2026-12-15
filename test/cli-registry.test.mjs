@@ -12,7 +12,7 @@ import { SF_JSON_COMMANDS } from "../src/sf-json.mjs";
 const helpOrder = [
   "help", "query", "apex", "rest", "describe", "impact", "record", "list-metadata-types",
   "list-metadata", "deploy", "retrieve", "tracking", "test", "logs", "logs get", "org",
-  "org list", "hook", "agents-snippet", "discover", "op", "plugin list", "start",
+  "org list", "hook", "agents-snippet", "agents install", "discover", "op", "plugin list", "start",
   "stop", "status", "reload"
 ];
 

@@ -17,6 +17,7 @@ import org from "./org.mjs";
 import orgList from "./org-list.mjs";
 import hook from "./hook.mjs";
 import agentsSnippet from "./agents-snippet.mjs";
+import agentsInstall from "./agents-install.mjs";
 import discover from "./discover.mjs";
 import op from "./op.mjs";
 import pluginList from "./plugin-list.mjs";
@@ -30,7 +31,7 @@ import pluginInit from "./plugin-init.mjs";
 export const cliCommands = Object.freeze([
   help, query, apex, rest, describe, impact, record, listMetadataTypes, listMetadata,
   deploy, retrieve, tracking, apexTest, logs, logsGet, org, orgList, hook, agentsSnippet,
-  discover, op, pluginList, start, stop, status, reload, pluginInit
+  agentsInstall, discover, op, pluginList, start, stop, status, reload, pluginInit
 ]);
 
 export const commandsByName = new Map(cliCommands.map(command => [command.name, command]));

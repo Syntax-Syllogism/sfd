@@ -33,13 +33,17 @@ Installed CLI users can browse these guides with `sfd help -a` or print one with
 ## Agents
 
 - [Agent hooks](agent-hooks.md): `sfd hook` lets coding agents run `sf` commands through the warm daemon.
-- [Agent snippet](agents-snippet.md): `sfd agents-snippet` prints a short Markdown block that tells coding agents to prefer `sfd` over `sf`.
+- [Agent snippet](agents-snippet.md): `sfd agents install` sets up a project's agent instructions and the bundled `sfd` skill. `sfd agents-snippet` prints a short Markdown block that tells coding agents to prefer `sfd` over `sf`.
 - [Discover](discover.md): `sfd discover` reads local transcripts, classifies each shell call and estimates the savings.
 
 ## Help
 
 - [Help topics](help-topics.md): `sfd help` shows command manuals and concept guides.
 - [CLI help and version](cli-help.md): how `--help` and `--version` are generated from the command registry.
+
+## Contributing
+
+- [Repository architecture](architecture.md): the source layout, how to add a built-in command and the type-check setup.
 
 ## Plugins
 
