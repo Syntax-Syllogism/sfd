@@ -21,7 +21,7 @@ function temporary(t) {
 }
 function run(args, input, dir, env = {}) {
   return spawnSync(process.execPath, [cli, "hook", ...args], {
-    input, encoding: "utf8", cwd: dir, timeout: 5000,
+    input, encoding: "utf8", cwd: dir, timeout: 30_000,
     env: { ...process.env, HOME: dir, USERPROFILE: dir, SFD_RUNTIME_DIR: join(dir, "runtime"), SFD_HOOK_DISABLE: "", SFD_HOOK_SHELL: "posix", ...env }
   });
 }

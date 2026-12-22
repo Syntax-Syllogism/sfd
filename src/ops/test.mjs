@@ -8,7 +8,7 @@ import { LOG_CLOCK_SKEW_MS, abortable, afterTrace, currentUser, disconnected, lo
 export default {
   name: "test", effects: EFFECTS.test, retry: "safe", backoff: false, project: false, policy: true,
   run: async (ctx, { org, classNames, tests, suiteNames, testLevel, synchronous, codeCoverage, logs, noTrace, waitMinutes = 60 }) => {
-    const { session, conn, Duration, signal, warn } = ctx;
+    const { session, conn, Duration, signal, emit, warn } = ctx;
     const user = logs ? await currentUser(conn) : undefined;
     const trace = logs ? await session.traceFor(conn, org, user, noTrace) : undefined;
     return afterTrace(trace, async () => {
@@ -32,6 +32,7 @@ export default {
       let reportedIdAfterAbort = false;
       const progress = { report: (/** @type {any} */ event) => {
         if (event?.testRunId) testRunId = event.testRunId;
+        emit?.({ event: "progress", phase: event?.status ?? "test", message: event?.testRunId ? `test run ${event.testRunId}` : undefined, ...(event?.testRunId ? { testRunId: event.testRunId } : {}) });
         if (signal?.aborted && testRunId && !reportedIdAfterAbort) {
           reportedIdAfterAbort = true;
           disconnected(warn, "test", org, `test run ${testRunId}`);

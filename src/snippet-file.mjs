@@ -5,7 +5,7 @@ import { upsertSnippet } from "./snippet.mjs";
 import { UsageError } from "./usage-error.mjs";
 
 /** @param {string} target */
-function inspectTarget(target) {
+export function inspectTarget(target) {
   const visited = new Set();
   for (;;) {
     if (visited.has(target)) throw new Error("Circular instructions symlink");
@@ -54,20 +54,29 @@ export function prepareSnippet(target, file, block, atomic = false) {
   return { target, file, original, updated, atomic, destination };
 }
 
+/**
+ * Atomically replace a resolved regular file destination (preserving mode when present).
+ * @param {{ target: string, mode: number | undefined }} destination
+ * @param {string | Buffer} data
+ */
+export function atomicReplace(destination, data) {
+  const tempDir = mkdtempSync(join(dirname(destination.target), ".sfd-agents-"));
+  try {
+    const temp = join(tempDir, "file");
+    writeFileSync(temp, data);
+    if (destination.mode !== undefined) chmodSync(temp, destination.mode);
+    renameSync(temp, destination.target);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 /** @param {ReturnType<typeof prepareSnippet>} prepared */
 export function writeSnippet({ target, file, original, updated, atomic, destination }) {
   if (updated === original) return `${file} already up to date`;
   try {
     if (atomic) {
-      const tempDir = mkdtempSync(join(dirname(destination.target), ".sfd-agents-"));
-      try {
-        const temp = join(tempDir, "instructions");
-        writeFileSync(temp, updated);
-        if (destination.mode !== undefined) chmodSync(temp, destination.mode);
-        renameSync(temp, destination.target);
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
+      atomicReplace(destination, updated);
     } else {
       writeFileSync(target, updated);
     }

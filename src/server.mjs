@@ -1,6 +1,27 @@
 import net from "node:net";
-import { chmodSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { isPipe } from "./paths.mjs";
+import {
+  AUTH_TIMEOUT_MS,
+  MAX_AUTH_LINE_BYTES,
+  PIPE_AUTH_VERSION,
+  START_LOCK_TIMEOUT_MS,
+  acquireStartLock,
+  formatServerHello,
+  generateNonce,
+  generatePipeSecret,
+  parseClientHello,
+  randomPipeName,
+  readPipeEndpoint,
+  removePipeEndpoint,
+  requestMac,
+  safeHexEqual,
+  startLockPath,
+  tryAcquireStartLock,
+  verifyClientProof,
+  verifyServerHello,
+  writePipeEndpoint
+} from "./pipe-auth.mjs";
 
 // Newline-delimited JSON over a Unix socket: one request and one response per connection.
 // Responses are {status: 0, result} | {status: 1, name, message} | {restart: true}.
@@ -22,6 +43,43 @@ function probe(socket) {
 }
 
 /**
+ * Probe an authenticated pipe or socket by verifying the server challenge proof.
+ * @param {string} socket
+ * @param {string} secret
+ * @returns {Promise<boolean>}
+ */
+function probeAuth(socket, secret) {
+  return new Promise(resolve => {
+    const clientNonce = generateNonce();
+    const s = net.connect(socket);
+    s.setEncoding("utf8");
+    let settled = false;
+    /** @param {boolean} ok */
+    const done = ok => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      s.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), 1_000);
+    let buf = "";
+    s.once("connect", () => s.write(JSON.stringify({ auth: PIPE_AUTH_VERSION, clientNonce }) + "\n"));
+    s.on("data", chunk => {
+      buf += chunk;
+      const nl = buf.indexOf("\n");
+      const line = nl < 0 ? buf : buf.slice(0, nl);
+      if (Buffer.byteLength(line) > MAX_AUTH_LINE_BYTES) { done(false); return; }
+      if (nl < 0) return;
+      try { verifyServerHello(line, secret, clientNonce); done(true); }
+      catch { done(false); }
+    });
+    s.on("error", () => done(false));
+    s.on("end", () => done(false));
+  });
+}
+
+/**
  * @param {net.Server} server
  * @param {string} socket
  * @returns {Promise<void>}
@@ -39,6 +97,8 @@ const noopLog = { info() {}, warn() {}, child() { return this; } };
 /**
  * @typedef {object} ServerOptions
  * @property {string} socket
+ * @property {string} [pipeFile] Endpoint descriptor file for mutual HMAC auth (required for Windows named pipes).
+ * @property {number} [lockTimeoutMs] Timeout when waiting for the per-runtime-dir start lock.
  * @property {string} version Protocol version; requests with another `v` get `{restart: true}`.
  * @property {Record<string, import("./types.js").Handler>} handlers
  * @property {import("./types.js").Logger} [log]
@@ -46,40 +106,112 @@ const noopLog = { info() {}, warn() {}, child() { return this; } };
  * @property {number} [maxRequestBytes]
  * @property {number} [readTimeoutMs]
  * @property {() => boolean} [isStale]
+ * @property {() => boolean} [hasBackgroundWork]
+ * @property {() => void} [onElected]
+ * @property {(reason: string) => void} [onDrain]
+ * @property {() => void} [onEndpointRemoved]
  * @property {(reason: string) => void} [onExit]
  */
 
 /** @param {ServerOptions} options */
-export async function startServer({ socket, version, handlers, log = noopLog, idleMs = 60 * 60_000, maxRequestBytes = 8 * 1024 * 1024, readTimeoutMs = 30_000, isStale = () => false, onExit = () => {} }) {
+export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK_TIMEOUT_MS, version, handlers, log = noopLog, idleMs = 60 * 60_000, maxRequestBytes = 8 * 1024 * 1024, readTimeoutMs = 30_000, isStale = () => false, hasBackgroundWork = () => false, onElected = () => {}, onDrain = () => {}, onEndpointRemoved = () => {}, onExit = () => {} }) {
+  const usePipe = isPipe(socket);
+  if (usePipe && !pipeFile) {
+    throw new Error("pipeFile is required for Windows named pipes");
+  }
+  const secret = pipeFile ? generatePipeSecret() : undefined;
+  let activeSocket = usePipe ? randomPipeName() : socket;
   let seq = 0;
   let active = 0;
   /** @type {NodeJS.Timeout | undefined} */
   let idleTimer;
   /** @type {string | undefined} */
   let draining;
+  let cleaned = !pipeFile;
   let exited = false;
 
   const maybeExit = () => {
-    if (draining && active === 0 && !exited) {
+    if (draining && active === 0 && cleaned && !exited) {
       exited = true;
       onExit(draining);
     }
   };
 
+  /** @param {unknown} e */
+  const cleanupError = e => {
+    const code = /** @type {NodeJS.ErrnoException | undefined} */ (e)?.code;
+    return typeof code === "string" ? code : e instanceof Error ? e.name : "Error";
+  };
+
   // Stop accepting connections and free the socket path right away, so a replacement
   // daemon can bind it, but let in-flight requests (deploys, test runs) finish.
+  // When pipeFile is configured, coordinate endpoint removal with sfd.lock so a
+  // draining daemon cannot unlink a successor's newly published endpoint.
   /** @param {string} reason */
   const drain = reason => {
     if (draining) return;
     draining = reason;
     clearTimeout(idleTimer);
+    onDrain(reason);
     server.close();
-    if (!isPipe(socket)) try { unlinkSync(socket); } catch {}
+    if (pipeFile) {
+      const lockPath = startLockPath(pipeFile);
+      /** @type {import("./pipe-auth.mjs").LockHandle | null} */
+      let immediate = null;
+      let syncFailed = false;
+      try {
+        immediate = tryAcquireStartLock(lockPath);
+        if (immediate) {
+          const removed = removePipeEndpoint(pipeFile, activeSocket, { lock: immediate });
+          if (removed) onEndpointRemoved();
+          if (!isPipe(activeSocket) && (removed || !existsSync(pipeFile))) {
+            try { unlinkSync(activeSocket); } catch {}
+          }
+        }
+      } catch (e) {
+        syncFailed = true;
+        // Do not unlink without holding sfd.lock; a live successor may own the endpoint.
+        log.warn("endpoint cleanup failed", { error: cleanupError(e) });
+      } finally {
+        immediate?.release();
+      }
+      if (immediate || syncFailed) {
+        cleaned = true;
+      } else {
+        void (async () => {
+          /** @type {import("./pipe-auth.mjs").LockHandle | undefined} */
+          let lock;
+          try {
+            lock = await acquireStartLock(lockPath, lockTimeoutMs);
+            if (lock.isHeld()) {
+              const removed = removePipeEndpoint(pipeFile, activeSocket, { lock });
+              if (removed) onEndpointRemoved();
+              if (!isPipe(activeSocket) && (removed || !existsSync(pipeFile))) {
+                try { unlinkSync(activeSocket); } catch {}
+              }
+            }
+          } catch (e) {
+            // Do not unlink without holding sfd.lock; a live successor may own the endpoint.
+            log.warn("endpoint cleanup failed", { error: cleanupError(e) });
+          } finally {
+            lock?.release();
+            cleaned = true;
+            maybeExit();
+          }
+        })();
+      }
+    } else if (!isPipe(activeSocket)) {
+      try { unlinkSync(activeSocket); } catch {}
+    }
     maybeExit();
   };
   const armIdle = () => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => active === 0 && drain("idle"), idleMs);
+    idleTimer = setTimeout(() => {
+      if (active !== 0) return;
+      if (hasBackgroundWork()) { armIdle(); return; }
+      drain("idle");
+    }, idleMs);
     idleTimer.unref?.();
   };
 
@@ -112,22 +244,26 @@ export async function startServer({ socket, version, handlers, log = noopLog, id
   const server = net.createServer(conn => {
     conn.setEncoding("utf8");
     let buf = "";
+    /** @type {"auth-hello" | "auth-proof" | "request"} */
+    let phase = secret ? "auth-hello" : "request";
+    /** @type {string | undefined} */
+    let clientNonce;
+    /** @type {string | undefined} */
+    let serverNonce;
+    /** @type {string | undefined} */
+    let expectedReqMac;
+    let handling = false;
     const readTimer = setTimeout(() => conn.destroy(), readTimeoutMs);
-    conn.once("close", () => clearTimeout(readTimer));
-    conn.on("error", () => {});
-    conn.on("data", async chunk => {
-      buf += chunk;
-      const nl = buf.indexOf("\n");
-      const line = nl < 0 ? buf : buf.slice(0, nl);
-      if (Buffer.byteLength(line) > maxRequestBytes) {
-        conn.removeAllListeners("data");
-        log.warn("rejected request", { error: "BadRequest" });
-        conn.end(JSON.stringify({ status: 1, name: "BadRequest", message: "Request too large" }) + "\n");
-        return;
-      }
-      if (nl < 0) return;
+    /** @type {NodeJS.Timeout | undefined} */
+    let authTimer = secret ? setTimeout(() => conn.destroy(), Math.min(readTimeoutMs, AUTH_TIMEOUT_MS)) : undefined;
+    conn.once("close", () => {
       clearTimeout(readTimer);
-      conn.removeAllListeners("data");
+      clearTimeout(authTimer);
+    });
+    conn.on("error", () => {});
+
+    /** @param {string} line */
+    const handleRequestLine = async line => {
       active++;
       clearTimeout(idleTimer);
       /** @type {unknown} */
@@ -164,20 +300,133 @@ export async function startServer({ socket, version, handlers, log = noopLog, id
         if (draining) maybeExit();
         else if (active === 0) armIdle();
       }
+    };
+
+    const rejectUnauth = () => {
+      handling = true;
+      conn.removeAllListeners("data");
+      clearTimeout(readTimer);
+      clearTimeout(authTimer);
+      log.warn("rejected unauthorized connection", { error: "Unauthorized" });
+      conn.destroy();
+    };
+
+    conn.on("data", chunk => {
+      if (handling) return;
+      buf += chunk;
+      while (!handling) {
+        const nl = buf.indexOf("\n");
+        const line = nl < 0 ? buf : buf.slice(0, nl);
+        if (phase === "auth-hello" || phase === "auth-proof") {
+          if (Buffer.byteLength(line) > MAX_AUTH_LINE_BYTES) {
+            rejectUnauth();
+            return;
+          }
+          if (nl < 0) return;
+          buf = buf.slice(nl + 1);
+          if (phase === "auth-hello") {
+            const nonce = parseClientHello(line);
+            if (!nonce || !secret) {
+              rejectUnauth();
+              return;
+            }
+            clientNonce = nonce;
+            serverNonce = generateNonce();
+            conn.write(formatServerHello(secret, clientNonce, serverNonce));
+            phase = "auth-proof";
+          } else {
+            const verified = secret && clientNonce && serverNonce
+              ? verifyClientProof(line, secret, clientNonce, serverNonce)
+              : null;
+            if (!verified) {
+              rejectUnauth();
+              return;
+            }
+            expectedReqMac = verified.reqMac;
+            clearTimeout(authTimer);
+            authTimer = undefined;
+            phase = "request";
+          }
+          continue;
+        }
+        if (Buffer.byteLength(line) > maxRequestBytes) {
+          handling = true;
+          conn.removeAllListeners("data");
+          clearTimeout(readTimer);
+          clearTimeout(authTimer);
+          log.warn("rejected request", { error: "BadRequest" });
+          conn.end(JSON.stringify({ status: 1, name: "BadRequest", message: "Request too large" }) + "\n");
+          return;
+        }
+        if (nl < 0) return;
+        handling = true;
+        clearTimeout(readTimer);
+        clearTimeout(authTimer);
+        conn.removeAllListeners("data");
+        if (secret && clientNonce && serverNonce && expectedReqMac !== undefined) {
+          if (!safeHexEqual(expectedReqMac, requestMac(secret, clientNonce, serverNonce, line))) {
+            rejectUnauth();
+            return;
+          }
+        }
+        void handleRequestLine(line);
+        return;
+      }
     });
   });
 
+  const lock = pipeFile
+    ? await acquireStartLock(startLockPath(pipeFile), lockTimeoutMs)
+    : undefined;
   try {
-    await listenOnce(server, socket);
-  } catch (e) {
-    if (e.code !== "EADDRINUSE") throw e;
-    if (await probe(socket)) throw new AlreadyRunning("sfd is already running");
-    // A named pipe disappears with its owner, so only a Unix socket file can be stale.
-    if (isPipe(socket)) throw e;
-    unlinkSync(socket);
-    await listenOnce(server, socket);
+    if (pipeFile) {
+      try {
+        const existing = readPipeEndpoint(pipeFile, { allowUnix: !usePipe });
+        if (await probeAuth(existing.pipe, existing.secret)) throw new AlreadyRunning("sfd is already running");
+      } catch (e) {
+        if (e instanceof AlreadyRunning) throw e;
+      }
+    }
+
+    let listened = false;
+    for (let attempt = 0; attempt < (usePipe ? 3 : 1); attempt++) {
+      try {
+        await listenOnce(server, activeSocket);
+        listened = true;
+        break;
+      } catch (e) {
+        if (e.code !== "EADDRINUSE") throw e;
+        if (usePipe) {
+          activeSocket = randomPipeName();
+          continue;
+        }
+        if (await probe(activeSocket)) throw new AlreadyRunning("sfd is already running");
+        unlinkSync(activeSocket);
+        await listenOnce(server, activeSocket);
+        listened = true;
+        break;
+      }
+    }
+    if (!listened) throw new Error(`Could not bind named pipe after retries`);
+    if (!isPipe(activeSocket)) chmodSync(activeSocket, 0o600);
+    if (pipeFile && secret) {
+      try {
+        if (lock && !lock.isHeld()) {
+          throw new Error("sfd start lock was lost before publishing endpoint");
+        }
+        writePipeEndpoint(pipeFile, { v: PIPE_AUTH_VERSION, pipe: activeSocket, secret });
+        onElected();
+      } catch (e) {
+        server.close();
+        if (!isPipe(activeSocket)) try { unlinkSync(activeSocket); } catch {}
+        throw e;
+      }
+    } else {
+      onElected();
+    }
+  } finally {
+    lock?.release();
   }
-  if (!isPipe(socket)) chmodSync(socket, 0o600);
   armIdle();
-  return { server, drain };
+  return { server, drain, socket: activeSocket };
 }

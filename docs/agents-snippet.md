@@ -26,29 +26,22 @@ uses the nearest parent containing `sfdx-project.json` or the current directory
 if it is outside a Salesforce project. To install into another project, change
 into that directory and run the command there.
 
-`--agent` selects a Vercel skills agent ID such as `codex` or `claude-code`.
-`--yes` skips the installer prompts. Otherwise skills handles agent selection
-and confirmation interactively. Use Node.js 22.20 or newer with npm and
-`npx` on PATH. The first run may need npm registry access. Help and setup
-work without a Salesforce login or daemon.
+`--agent` selects the target project skills directory: `claude-code` installs to
+`.claude/skills/sfd/SKILL.md`; any other valid ID (such as `codex`) or omitting
+`--agent` installs to `.agents/skills/sfd/SKILL.md`. `--yes` is accepted as a
+no-op for compatibility. Setup runs completely in-process with no `npx`, child
+process, or network access. Help and setup work without a Salesforce login or
+daemon.
 
 The command copies the bundled `sfd` skill (`skills/sfd/SKILL.md`, shipped in
-the npm package) into the agent's project skills
-directory, for example `.agents/skills/sfd/SKILL.md` for Codex or
-`.claude/skills/sfd/SKILL.md` for Claude Code. It then writes the
-`<!-- sfd:start -->` block in `AGENTS.md`. Each rerun refreshes the same
-skill copy and managed block. Setup preserves other instructions, newline
-style and file permissions. It validates existing instructions as UTF-8
-before starting skills, then re-reads them before atomically replacing the
-file. If an instructions write fails after the skill was installed, fix the
-reported file error and rerun setup.
-
-Setup pins Vercel skills to `1.11.0` in `src/agents-install.mjs`. Its
-`add` options select the bundled skill, enforce project and copy mode, and
-disable installer config, lockfile writes and Git ignore edits. To update the
-pin, check the candidate's `npx --yes skills@<version> add --help`, verify the
-interactive result messages, and smoke-test setup and a rerun with the packed
-sfd executable in a clean project. See the [Vercel skills CLI reference](https://github.com/vercel-labs/skills/blob/v1.11.0/docs/commands.md).
+the npm package) into the agent's project skills directory and then writes the
+`<!-- sfd:start -->` block in `AGENTS.md`. Each rerun refreshes the skill copy
+and managed block, skipping writes when the existing content is already
+identical. Setup preserves other instructions, newline style and file
+permissions. It validates existing instructions as UTF-8 before copying the
+skill, then re-reads them before atomically replacing the file. If an
+instructions write fails after the skill was installed, fix the reported file
+error and rerun setup.
 
 ## Output
 

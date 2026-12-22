@@ -1,10 +1,12 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { UsageError } from "../usage-error.mjs";
 
 /** @type {import("../types.js").CliCommand} */
 export default {
   name: "describe",
   op: "describe",
+  sf: { command: "sobject describe", flags: [SF_FLAG.org, SF_FLAG.json, SF_FLAG.tooling, ["s sobject", "", true]], required: "s" },
   options: {
     tooling: sharedOptions.tooling,
     raw: sharedOptions.raw,

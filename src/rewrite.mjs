@@ -1,5 +1,6 @@
 import { split } from "./shell.mjs";
-import { commandsByName, SF_JSON_COMMANDS } from "./cli/index.mjs";
+import { cliCommands, SF_JSON_COMMANDS } from "./cli/index.mjs";
+import { SF_FLAG } from "./cli/sf-rewrite.mjs";
 import { synchronousTestError } from "./test-options.mjs";
 
 // This is deliberately a literal-shell subset. Unknown shell syntax stays with sf.
@@ -60,29 +61,20 @@ export function lex(source) {
   return tokens;
 }
 
-// [sf names, sfd flag (empty means drop), takes value, repeatable]
-const org = ["o target-org", "-o", true];
-const json = ["json", "", false];
-const tooling = ["t use-tooling-api", "--tooling", false];
-const format = ["r result-format", "", true];
-const wait = ["w wait", "-w", true];
-const level = ["l test-level", "-l", true];
-const tests = ["t tests", "-t", true, true];
-const mappings = [
-  { sf: "org list metadata-types", sfd: "list-metadata-types", flags: [org, json] },
-  { sf: "org list metadata", sfd: "list-metadata", flags: [org, json, ["m metadata-type", "-m", true], ["folder", "--folder", true]] },
-  { sf: "apex list log", sfd: "logs", flags: [org, json] },
-  { sf: "apex get log", sfd: "logs get", flags: [org, json, ["i log-id", "", true], ["n number", "", true]] },
-  { sf: "data query", sfd: "query", flags: [org, json, tooling, ["q query", "", true], ["all-rows", "--all", false], format], required: "q" },
-  { sf: "apex run test", sfd: "test", flags: [org, json, wait, level, tests, format, ["n class-names", "-n", true, true], ["s suite-names", "-s", true, true], ["c code-coverage", "-c", false], ["y synchronous", "--synchronous", false]] },
-  { sf: "apex run", sfd: "apex", flags: [org, json, ["f file", "-f", true]] },
-  { sf: "project retrieve start", sfd: "retrieve", flags: [org, json, wait, ["d source-dir", "-d", true, true], ["m metadata", "-m", true, true], ["x manifest", "-x", true], ["c ignore-conflicts", "--ignore-conflicts", false]] },
-  { sf: "project deploy start", sfd: "deploy", flags: [org, json, wait, level, tests, ["d source-dir", "-d", true, true], ["m metadata", "-m", true, true], ["dry-run", "--check-only", false]] },
-  { sf: "sobject describe", sfd: "describe", flags: [org, json, tooling, ["s sobject", "", true]], required: "s" },
-  { sf: "api request rest", sfd: "rest", flags: [org, ["X method", "-X", true], ["b body", "--body", true]], positional: true },
-  { sf: "org list", sfd: "org list", flags: [["all", "--all", false], ["skip-connection-status", "", false], ["json", "--json", false]] },
-  { sf: "org display", sfd: "org", flags: [org, json] }
-].map(mapping => ({ ...mapping, op: commandsByName.get(mapping.sfd).op }));
+// Built-in sf-to-sfd mappings live on the CLI adapters in src/cli/*.mjs.
+// Sort longest prefix first so shorter commands (e.g. `apex run`) never shadow
+// longer ones (e.g. `apex run test`).
+const mappings = cliCommands
+  .filter(command => command.sf)
+  .map(command => ({
+    sf: command.sf.command,
+    sfd: command.name,
+    op: command.op,
+    flags: command.sf.flags,
+    ...(command.sf.required ? { required: command.sf.required } : {}),
+    ...(command.sf.positional ? { positional: command.sf.positional } : {})
+  }))
+  .sort((a, b) => b.sf.split(" ").length - a.sf.split(" ").length);
 
 /** @param {CommandTable} [table] */
 export function allMappings(table = { plugins: [] }) {
@@ -90,7 +82,7 @@ export function allMappings(table = { plugins: [] }) {
   const plugin = table.plugins.flatMap(p => p.commands.filter((/** @type {any} */ c) => c.sf).map((/** @type {any} */ c) => ({
     sf: c.sf.join(" "), sfd: c.name.join(" "), plugin: true, effects: c.effects?.length ? c.effects : ["org-write"],
     requiredFlags: c.flags.filter((/** @type {any} */ f) => f.required).map((/** @type {any} */ f) => f.name),
-    flags: [org, ["json", "--json", false], ["api-version", "--api-version", true], ...c.flags.filter((/** @type {any} */ f) => !["target-org", "json", "api-version", "confirm"].includes(f.name)).map((/** @type {any} */ f) =>
+    flags: [SF_FLAG.org, ["json", "--json", false], ["api-version", "--api-version", true], ...c.flags.filter((/** @type {any} */ f) => !["target-org", "json", "api-version", "confirm"].includes(f.name)).map((/** @type {any} */ f) =>
       [[f.char, f.name].filter(Boolean).join(" "), `--${f.name}`, f.type !== "boolean", f.multiple])]
   })));
   return [...mappings, ...plugin.sort((a, b) => b.sf.split(" ").length - a.sf.split(" ").length)];

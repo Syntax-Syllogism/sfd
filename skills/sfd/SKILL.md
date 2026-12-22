@@ -41,7 +41,10 @@ sfd logs get latest -o qa-sandbox
 Use `-d <path>` for source files or directories and `-m <Type:Name>` for specific
 metadata. Use `--check-only` for validation. A deployment that applies changes
 is subject to the org's write policy. Run a whole test class with
-`sfd test -n AccountServiceTest`. Use a log ID from `sfd logs` to select a
+`sfd test -n AccountServiceTest`. Use `--async` on `deploy`, `test` or plugin
+operations to return a job ID, then check it with `sfd job status <id>`,
+`sfd job wait <id> [--timeout <min>]`, `sfd job cancel <id>`, or `sfd job list`.
+Use a log ID from `sfd logs` to select a
 specific transaction and `--full` on `logs get` when you need the raw log.
 
 ## Handle exit statuses

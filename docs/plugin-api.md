@@ -154,7 +154,10 @@ names, flag names and single-letter aliases must be unique within their scope.
 Host flags `target-org` and `api-version` omit `option`; `o` and `h` are reserved
 aliases. A table cannot declare `confirm`: the host adds `--confirm <hash>` to
 every direct command, and the rewrite hook never forwards `--confirm` from an sf
-command. Paths in custom formatters start with `./` and stay under the real
+command. A plugin flag named `async` that maps an `option`, repeats, or uses a
+non-boolean type takes precedence over the host background-job `--async` flag
+with an advisory warning; host `--async` remains available through `sfd op`.
+Paths in custom formatters start with `./` and stay under the real
 plugin root, including through symlinks.
 
 Use `sfd plugin init [root] [--ops echo.say,…] [--write]` to generate an initial
@@ -178,6 +181,7 @@ unmapped flags are review items, not automatically enforced constraints.
 | `sf?: string[]` | Matching sf command words for rewriting. |
 | `flags: CliFlag[]` | Accepted flags and option mapping. |
 | `formatter?` | `table`, `csv`, `summary`, `json`, or `{ module: string }`. |
+| `parityIgnore?: string[]` | Optional field names or dotted paths ignored by `sfd plugin parity`. |
 
 `CliFlag` fields: `name: string` (long sf flag name), optional `char: string`,
 `type: "string" | "boolean" | "integer" | "file" | "directory"`, optional
@@ -201,6 +205,10 @@ matching its runtime exports. `/validate` exports
 problems. Separate advisory entries by their `"warning: "` prefix; an empty
 array means valid with no warnings. Schema checks duck-type `safeParse`, with
 no Zod runtime dependency.
+
+`sfd plugin check [root]` runs these validators against a plugin's files, plus
+the manifest, contract-hash and oclif checks and a runtime trap in an isolated
+worker. Run it before you commit a plugin. See [plugins](plugins.md).
 
 `/testkit` exports:
 

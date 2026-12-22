@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync, statSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fixture, logFixture, metadataFixture } from "./fixtures/sf-modules.mjs";
-import { DESCRIBE_TTL } from "../src/org-session.mjs";
+import { DESCRIBE_TTL, createOrgSession } from "../src/org-session.mjs";
 
 test("session expiry retries once; other errors do not retry", async () => {
   for (const code of ["INVALID_SESSION_ID", "INVALID_AUTH_HEADER", "OTHER"]) {
@@ -85,7 +85,7 @@ test("REST rejects other origins and disables redirects on accepted URLs", async
   assert.deepEqual(requests, accepted.map(url => ({ url, options: { followRedirect: false } })));
 });
 
-test("sObject describes expire and --fresh clears entries for the same login", async () => {
+test("sObject describes expire, sweep stale keys, and --fresh clears entries for the same login", async () => {
   let now = 0;
   const { handlers, conn } = fixture({ now: () => now });
   let reads = 0;
@@ -93,12 +93,18 @@ test("sObject describes expire and --fresh clears entries for the same login", a
   const describe = options => handlers.describe({ org: "dev", sobject: "Account", raw: true, ...options });
   assert.equal((await describe()).reads, 1);
   assert.equal((await describe({ org: "also-dev" })).reads, 2);
+  assert.equal(handlers.sizes().sobjectCache, 2);
   now += DESCRIBE_TTL - 1;
   assert.equal((await describe()).reads, 1);
   now++;
-  assert.equal((await describe()).reads, 3);
-  assert.equal((await describe({ org: "also-dev", fresh: true })).reads, 4);
-  assert.equal((await describe()).reads, 5);
+  assert.equal((await describe({ sobject: "Contact" })).reads, 3);
+  // dev's expired Account entry was swept, leaving also-dev's Account and dev's Contact.
+  assert.equal(handlers.sizes().sobjectCache, 2);
+  assert.equal((await describe()).reads, 4);
+  assert.equal(handlers.sizes().sobjectCache, 3);
+  assert.equal((await describe({ org: "also-dev", fresh: true })).reads, 5);
+  assert.equal(handlers.sizes().sobjectCache, 1);
+  assert.equal((await describe()).reads, 6);
 });
 
 test("unknown org types are retried and are never persisted", async () => {
@@ -189,22 +195,51 @@ test("session errors preserve other connections and safety types", async () => {
 });
 
 test("cache sizes remain bounded under repeated invalidation", async () => {
-  const { handlers, state, conn, home } = fixture();
+  let now = 0;
+  let apiVersion = "67.0";
+  const { handlers, state, conn, home } = fixture({ now: () => now });
   state.username = alias => alias;
-  mkdirSync(join(home, ".sfdx"));
+  conn.getApiVersion = () => apiVersion;
+  conn.describe = async () => ({ fields: [] });
+  conn.describeGlobal = async () => ({ sobjects: [{ name: "Account", label: "Account", keyPrefix: "001", queryable: true }] });
+  conn.metadata = {
+    describe: async () => ({ metadataObjects: [{ xmlName: "ApexClass", inFolder: false }] }),
+    read: async () => []
+  };
   let fail = false, baseline;
-  conn.query = async () => {
+  const runQuery = async soql => {
     if (fail) { fail = false; throw Object.assign(new Error("expired"), { errorCode: "INVALID_SESSION_ID" }); }
+    const entity = typeof soql === "string" && soql.match(/FROM EntityDefinition WHERE QualifiedApiName = '([^']+)'/);
+    if (entity && entity[1] !== "Missing") return { done: true, records: [{ QualifiedApiName: entity[1], DurableId: entity[1] }] };
     return { done: true, records: [] };
   };
+  conn.tooling = { describe: conn.describe, query: runQuery };
+  mkdirSync(join(home, ".sfdx"));
+  conn.query = runQuery;
   for (let i = 0; i < 5000; i++) {
     if (i && i % 500 === 0) await handlers.reload();
     if (i && i % 1000 === 0) writeFileSync(join(home, ".sfdx", `login${i}.json`), "{}");
     fail = i % 50 === 0;
-    await handlers.query({ org: `org${i % 20}` });
+    const org = `org${i % 20}`;
+    await handlers.query({ org });
+    if (i % 10 === 0) {
+      now += DESCRIBE_TTL + 1;
+      apiVersion = `67.${i}`;
+      await handlers.describe({ org, sobject: `Obj${i}`, raw: true });
+      await handlers.listMetadataTypes({ org });
+      await handlers.impact({ org, target: `Obj${i}` });
+      await assert.rejects(handlers.impact({ org, target: "Missing" }), { name: "UsageError" });
+    }
     if (i === 999 && global.gc) { global.gc(); baseline = process.memoryUsage().heapUsed; }
   }
-  for (const size of Object.values(handlers.sizes())) assert.ok(size <= 20);
+  const sizes = handlers.sizes();
+  for (const key of ["orgs", "traces", "typeCache", "safetyTypes", "sobjectCache", "globalCache", "impactCache"]) {
+    assert.ok(key in sizes, key);
+    assert.ok(sizes[key] <= 20, `${key}=${sizes[key]}`);
+  }
+  for (const key of ["typeCache", "sobjectCache", "globalCache", "impactCache"]) {
+    assert.ok(sizes[key] > 0, `${key} was never populated`);
+  }
   if (global.gc) { global.gc(); assert.ok(process.memoryUsage().heapUsed - baseline < 20 * 1024 * 1024); }
 });
 
@@ -244,8 +279,9 @@ test("trace cache rechecks near expiry, retries after a failed write, and resets
   } finally { Date.now = now; }
 });
 
-test("metadata descriptions cache by org/version and reset on reload and auth changes", async () => {
-  const { handlers, calls, conn, home } = metadataFixture();
+test("metadata descriptions expire, sweep stale versions, and reset on reload and auth changes", async () => {
+  let now = 0;
+  const { handlers, calls, conn, home } = metadataFixture({ now: () => now });
   const first = await handlers.listMetadataTypes({ org: "dev" });
   assert.equal(first.cached, false);
   assert.equal(first.apiVersion, "67.0");
@@ -257,12 +293,45 @@ test("metadata descriptions cache by org/version and reset on reload and auth ch
   conn.getApiVersion = () => "68.0";
   await handlers.listMetadataTypes({ org: "dev" });
   assert.deepEqual(calls.describes, ["67.0", "67.0", "68.0"]);
+  assert.equal(handlers.sizes().typeCache, 3);
+  now += DESCRIBE_TTL - 1;
+  assert.equal((await handlers.listMetadataTypes({ org: "dev" })).cached, true);
+  now++;
+  conn.getApiVersion = () => "69.0";
+  assert.equal((await handlers.listMetadataTypes({ org: "dev" })).cached, false);
+  // Both 67.0 and 68.0 for dev expired and were swept; only other's 67.0 and dev's 69.0 remain.
+  assert.equal(handlers.sizes().typeCache, 2);
   await handlers.reload();
   assert.equal((await handlers.listMetadataTypes({ org: "dev" })).cached, false);
   mkdirSync(join(home, ".sfdx"));
   writeFileSync(join(home, ".sfdx", "new.json"), "{}");
   assert.equal((await handlers.listMetadataTypes({ org: "dev" })).cached, false);
-  assert.equal(calls.describes.length, 5);
+  assert.equal(calls.describes.length, 6);
+});
+
+test("sizes reports inner counts for describe, global and impact caches and sweeps expired entries", async () => {
+  let now = 0;
+  const { home } = fixture();
+  const session = createOrgSession({ core: {}, home, env: { SFD_RUNTIME_DIR: join(home, "runtime") }, now: () => now });
+  const connFor = version => ({
+    getApiVersion: () => version,
+    describe: async name => ({ name }),
+    describeGlobal: async () => ({ sobjects: [{ name: "Account", label: "Account", keyPrefix: "001", queryable: true }] })
+  });
+  await session.describeSObject("dev", connFor("67.0"), "Account");
+  await session.describeSObject("dev", connFor("67.0"), "Case");
+  await session.describeGlobal("dev", connFor("67.0"));
+  await session.cachedImpact("dev", "k1", async () => ({ ok: 1 }));
+  await session.cachedImpact("dev", "k2", async () => ({ ok: 2 }));
+  assert.deepEqual(session.sizes(), { orgs: 0, traces: 0, typeCache: 0, safetyTypes: 0, sobjectCache: 2, globalCache: 1, impactCache: 2 });
+  now += DESCRIBE_TTL;
+  await session.describeGlobal("dev", connFor("68.0"));
+  await session.cachedImpact("dev", "k3", async () => ({ ok: 3 }));
+  await session.describeSObject("dev", connFor("67.0"), "Lead");
+  assert.deepEqual(session.sizes(), { orgs: 0, traces: 0, typeCache: 0, safetyTypes: 0, sobjectCache: 1, globalCache: 1, impactCache: 1 });
+  session.clearImpact("dev");
+  session.clearDescribes("dev");
+  assert.deepEqual(session.sizes(), { orgs: 0, traces: 0, typeCache: 0, safetyTypes: 0, sobjectCache: 0, globalCache: 0, impactCache: 0 });
 });
 
 test("failed metadata describes retry; simultaneous requests share a pending describe", async () => {

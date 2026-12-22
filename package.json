@@ -1,6 +1,6 @@
 {
   "name": "@syntax-syllogism/sfd",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Warm Salesforce CLI daemon: SOQL, anonymous Apex, REST, describe, deploy, and Apex tests without sf startup cost.",
   "type": "module",
   "bin": {
@@ -13,6 +13,7 @@
     "bin/sfd.mjs",
     "src",
     "docs",
+    "!docs/evidence",
     "skills/sfd/SKILL.md",
     "CHANGELOG.md",
     "README.md",
@@ -52,7 +53,7 @@
   },
   "scripts": {
     "build": "node scripts/check-syntax.mjs",
-    "test": "node --test test/*.test.mjs packages/sfd-plugin/test/*.test.mjs",
+    "test": "node scripts/test.mjs",
     "test:soak": "node --expose-gc --test --test-name-pattern='cache sizes remain bounded' test/org-session.test.mjs",
     "typecheck": "tsc -p packages/sfd-plugin && tsc -p src/plugin && tsc -p src && tsc -p src/tsconfig.strict.json"
   },

@@ -17,14 +17,17 @@ project queue), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
 
 | Effect | Built-in commands | Scratch | Sandbox | Production / unknown |
 | --- | --- | --- | --- | --- |
-| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test | allow | allow | allow |
+| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test, job status/wait/cancel/list | allow | allow | allow |
 | `local-write` | retrieve | allow | allow | allow |
 | `org-write` | deploy, apex, REST POST/PATCH/PUT | allow | allow | ask |
 | `destructive` | REST DELETE | allow | ask | ask |
 
-`ping`, `status` and `reload` are daemon commands that never reach an org, so they
+`ping`, `status`, `reload` and `job status`/`wait`/`cancel`/`list` are daemon commands that never reach an org, so they
 skip the generic gate. `org list` applies its own check, against the most restricted
-org it lists.
+org it lists. `deploy --async` and `test --async` evaluate the policy gate
+synchronously before returning a job ID. `sfd op --async` does not: the plugin's
+own policy check runs inside the job, so an approval request or denial appears
+as a failed job (exit 4) at `sfd job wait`. See [jobs.md](jobs.md#policy-and-approval).
 
 REST GET/HEAD are reads; other methods conservatively count as org writes.
 Deploy includes `--check-only`: this preview can run tests and still uses the

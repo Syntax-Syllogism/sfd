@@ -202,10 +202,14 @@ The rewriter skips these, and the agent runs the original command:
 
 ## Extending the rewriter
 
-1. Add an entry to `mappings` in `src/rewrite.mjs`. Each entry has the `sf`
-   command words, the `sfd` subcommand, and a flag table. Each flag is
+1. Add an `sf` field (`{ command, flags, required?, positional? }`) to the
+   command's adapter in `src/cli/<name>.mjs`, reusing shared flag tuples from
+   `src/cli/sf-rewrite.mjs`. Each flag is
    `[sf names, sfd flag or "" to drop, takes a value, repeatable]`. Flags not
-   in the table are skipped. Required-flag and value checks live in `mapArgs`.
+   in the table are skipped. `src/rewrite.mjs` collects every adapter's `sf`
+   entry and sorts longest prefix first. Required-flag and value checks live in
+   `mapArgs`, and `test/cli-registry.test.mjs` verifies that every non-empty
+   target flag exists on its adapter.
    PowerShell mode uses the same entries. `mapArgs` gets a value quoter from
    its caller (`quote` for POSIX, `quotePowerShell` for PowerShell), so a new
    mapping is available in both modes unless its values cannot be quoted safely.

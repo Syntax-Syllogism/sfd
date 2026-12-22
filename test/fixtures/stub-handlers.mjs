@@ -3,11 +3,54 @@ import { createPluginHandler } from "../../src/plugin/handler.mjs";
 import { checkPolicy, loadPolicy } from "../../src/policy.mjs";
 import { paths } from "../../src/paths.mjs";
 import { serial, metadataSuggestion } from "../../src/handlers.mjs";
-export function createHandlers(root, { supervisor } = {}) {
+import { createJobStore } from "../../src/jobs.mjs";
+import { UsageError } from "../../src/usage-error.mjs";
+export function createHandlers(root, { supervisor, jobs = createJobStore() } = {}) {
+  const pluginRaw = supervisor ? createPluginHandler({ supervisor, projectQueue: serial(), suggest: metadataSuggestion,
+    policyCheck: input => input.alias === "policy-prod" ? checkPolicy({ ...input, policy: loadPolicy(), runtimeDir: paths().dir }) : { decision: "allow" },
+    resolveOrg: async alias => ({ alias, username: `${alias}@example.com`, apiVersion: "62.0", type: "unknown" }) }) : undefined;
+  const deploySync = async ({ sourcePaths, metadata, checkOnly }, { signal, emit } = {}) => {
+    if (metadata?.includes("ApexClass:Slow")) {
+      emit?.({ event: "progress", phase: "InProgress", done: 1, total: 2, message: "deploying" });
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 10_000);
+        const onAbort = () => { clearTimeout(timer); reject(Object.assign(new Error("Client disconnected; stopped waiting"), { name: "Aborted" })); };
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    return { success: true, sourcePaths, checkOnly };
+  };
+  const testSync = async args => {
+    if (args.synchronous && !args.logs) return { ...args, testsRan: 1, passing: 1, failing: 0, outcome: "Passed", testExecutionTimeInMs: 12, setupFailures: [], failures: [] };
+    if (args.logs) return { ...args, testsRan: 1, passing: 0, failing: 1, outcome: "Failed", setupFailures: [], failures: [],
+      logs: [{ id: "07L000000000001", operation: "test", status: "Failed", body: "x|USER_DEBUG|[1]|DEBUG|hello" }] };
+    throw Object.assign(new Error("org unreachable"), { name: "ConnectionError" });
+  };
   return {
-    ...(supervisor ? { plugin: createPluginHandler({ supervisor, projectQueue: serial(), suggest: metadataSuggestion,
-      policyCheck: input => input.alias === "policy-prod" ? checkPolicy({ ...input, policy: loadPolicy(), runtimeDir: paths().dir }) : { decision: "allow" },
-      resolveOrg: async alias => ({ alias, username: `${alias}@example.com`, apiVersion: "62.0", type: "unknown" }) }) } : {}),
+    ...(pluginRaw ? { plugin: async (args, transport) => {
+      if (args.async) {
+        if (args.mode === "plan") throw new UsageError("--async cannot be combined with --plan.");
+        return jobs.start({ op: "plugin", operation: args.operation, org: args.targetOrg, run: jobCtx => pluginRaw(args, { signal: jobCtx.signal, emit: jobCtx.emit }) });
+      }
+      return pluginRaw(args, transport);
+    } } : {}),
+    jobStatus: async ({ id }) => {
+      const job = jobs.get(id);
+      if (!job) throw Object.assign(new Error(`Job not found: ${id}`), { name: "JobNotFound", errorCode: "job-not-found" });
+      return job;
+    },
+    jobWait: async ({ id, timeoutMinutes }, { signal, emit } = {}) => {
+      const job = await jobs.wait(id, { timeoutMs: timeoutMinutes !== undefined ? timeoutMinutes * 60_000 : undefined, signal, emit });
+      if (!job) throw Object.assign(new Error(`Job not found: ${id}`), { name: "JobNotFound", errorCode: "job-not-found" });
+      return job;
+    },
+    jobCancel: async ({ id }) => {
+      const outcome = await jobs.cancel(id);
+      if (!outcome) throw Object.assign(new Error(`Job not found: ${id}`), { name: "JobNotFound", errorCode: "job-not-found" });
+      return outcome;
+    },
+    jobList: async () => ({ jobs: jobs.list() }),
     org: async ({ org }) => ({ alias: org }),
     orgList: async args => {
       if ("org" in args) throw new Error("Unexpected target org");
@@ -66,7 +109,9 @@ export function createHandlers(root, { supervisor } = {}) {
         ? { compiled: false, success: false, diagnostic: [{ compileProblem: "Unexpected token", lineNumber: 1, columnNumber: 1 }] }
         : { compiled: true, success: true, logs: "x|USER_DEBUG|[1]|DEBUG|hi" };
     },
-    deploy: async ({ sourcePaths, checkOnly }) => ({ success: true, sourcePaths, checkOnly }),
+    deploy: async (args, transport) => args.async
+      ? jobs.start({ op: "deploy", org: args.org, run: jobCtx => deploySync(args, jobCtx) })
+      : deploySync(args, transport),
     retrieve: async args => {
       if (args.org === "untracked") throw Object.assign(new Error("retrieve needs -d, -m or -x on an org without source tracking."), { name: "UsageError" });
       return { ...args, success: args.org !== "conflict" || Boolean(args.ignoreConflicts), status: "Succeeded", files: [], warnings: [],
@@ -85,10 +130,8 @@ export function createHandlers(root, { supervisor } = {}) {
       return ({ ...args, id: "07L000000000001", operation: "test", status: "Failed", duration: 30, length: 2048,
       body: "x|EXECUTION_STARTED\n" + "x|USER_DEBUG|[1]|DEBUG|hello" });
     },
-    test: async args => {
-      if (args.synchronous && !args.logs) return { ...args, testsRan: 1, passing: 1, failing: 0, outcome: "Passed", testExecutionTimeInMs: 12, setupFailures: [], failures: [] };
-      if (args.logs) return { ...args, testsRan: 1, passing: 0, failing: 1, outcome: "Failed", setupFailures: [], failures: [],
-        logs: [{ id: "07L000000000001", operation: "test", status: "Failed", body: "x|USER_DEBUG|[1]|DEBUG|hello" }] };
-      throw Object.assign(new Error("org unreachable"), { name: "ConnectionError" }); }
+    test: async args => args.async
+      ? jobs.start({ op: "test", org: args.org, run: () => testSync(args) })
+      : testSync(args)
   };
 }

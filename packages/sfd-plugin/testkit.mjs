@@ -1,16 +1,20 @@
 import { resolve } from "node:path";
 import { effectsExceeding, validateOperationModule } from "./validate.mjs";
 
+/** @param {Record<string, any>} [overrides] */
 export function stubContext(overrides = {}) {
   const { cwd = "/tmp/sfd-testkit", ...context } = overrides;
+  /** @type {any[]} */
   const progress = [];
+  /** @type {string[]} */
   const notices = [];
+  /** @type {Record<string, any>} */
   const stub = {
     signal: new AbortController().signal,
-    onProgress: event => { progress.push(event); },
-    notice: message => { notices.push(message); },
-    reportFailures: count => { stub._failures = count; },
-    resolvePath: path => resolve(cwd, path),
+    onProgress: (/** @type {any} */ event) => { progress.push(event); },
+    notice: (/** @type {string} */ message) => { notices.push(message); },
+    reportFailures: (/** @type {number} */ count) => { stub._failures = count; },
+    resolvePath: (/** @type {string} */ path) => resolve(cwd, path),
     ...context,
     _progress: progress,
     _notices: notices,
@@ -18,14 +22,19 @@ export function stubContext(overrides = {}) {
   return stub;
 }
 
+/** @param {Record<string, any>} [overrides] */
 export function stubOrg(overrides = {}) {
   return { username: "test@example.com", apiVersion: "67.0", type: "scratch", ...overrides };
 }
 
+/**
+ * @param {any} op
+ * @param {{ conn?: any, options: unknown, ctx?: Record<string, any>, confirmPlan?: (plan: any) => boolean | void | Promise<boolean | void> }} config
+ */
 export async function runOperation(op, { conn, options, ctx = stubContext(), confirmPlan }) {
   const parsed = op.descriptor.optionsSchema.safeParse(options);
   if (!parsed.success) throw Object.assign(new Error("Invalid operation options", { cause: parsed.error }), { code: "invalid-options" });
-  const withFailures = result => ctx._failures === undefined ? result : { ...result, failures: ctx._failures };
+  const withFailures = (/** @type {Record<string, any>} */ result) => ctx._failures === undefined ? result : { ...result, failures: ctx._failures };
   if (op.kind === "read") return withFailures({ data: await op.run(conn, parsed.data, ctx) });
   const plan = await op.plan(conn, parsed.data, ctx);
   const exceeding = effectsExceeding(op.descriptor.effects, plan.effects);
@@ -34,6 +43,7 @@ export async function runOperation(op, { conn, options, ctx = stubContext(), con
   return withFailures({ plan, data: await op.apply(conn, plan, ctx) });
 }
 
+/** @param {any} mod */
 export function assertConformance(mod) {
   const problems = validateOperationModule(mod).filter(problem => !problem.startsWith("warning: "));
   if (problems.length) throw new Error(`Operation module conformance failed:\n${problems.join("\n")}`);

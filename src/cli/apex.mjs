@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { formatApex } from "../format.mjs";
 import { readInputFile, readStdin } from "./util.mjs";
 import { UsageError } from "../usage-error.mjs";
@@ -7,6 +8,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "apex",
   op: "apex",
+  sf: { command: "apex run", flags: [SF_FLAG.org, SF_FLAG.json, ["f file", "-f", true]] },
   options: {
     file: { type: "string", short: "f" },
     "sf-json": sharedOptions["sf-json"],

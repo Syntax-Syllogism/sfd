@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { createLogger } from "./log.mjs";
 import { createDiscovery } from "./plugin/discover.mjs";
 import { createSupervisor } from "./plugin/supervisor.mjs";
+import { createJobStore } from "./jobs.mjs";
 
 const p = paths();
 const log = createLogger({ file: p.log });
@@ -22,10 +23,12 @@ const handlersModule = process.env.SFD_HANDLERS_MODULE ? pathToFileURL(process.e
 const { createHandlers } = await import(handlersModule);
 const configuredIdle = Number(process.env.SFD_PLUGIN_IDLE_MINUTES ?? 30);
 const supervisor = createSupervisor({ discover: createDiscovery(), idleMs: (Number.isFinite(configuredIdle) && configuredIdle > 0 ? configuredIdle : 30) * 60_000, log: log.warn });
-const handlers = createHandlers(sf.root, { supervisor, log: log.warn, onAuthChanged: (/** @type {string} */ username) => supervisor.authChanged(username) });
+const jobs = createJobStore({ runtimeDir: p.dir, deferSnapshot: true, log: log.warn });
+const handlers = createHandlers(sf.root, { supervisor, jobs, log: log.warn, onAuthChanged: (/** @type {string} */ username) => supervisor.authChanged(username) });
 handlers.pluginList = () => supervisor.list();
+let activeSocket = p.socket;
 const status = handlers.status;
-handlers.status = async (/** @type {import("./types.js").Request} */ req) => ({ ...await status(req), plugins: await supervisor.status() });
+handlers.status = async (/** @type {import("./types.js").Request} */ req) => ({ ...await status(req), socket: activeSocket, plugins: await supervisor.status() });
 
 // An sf upgrade rewrites its package.json; finish in-flight work and let the next call start fresh.
 const isStale = () => {
@@ -36,19 +39,26 @@ try {
   const configuredMaxBytes = Number(process.env.SFD_MAX_REQUEST_BYTES);
   const srv = await startServer({
     socket: p.socket,
+    pipeFile: p.pipeFile,
     version: PROTOCOL,
     handlers,
     log,
     maxRequestBytes: Number.isSafeInteger(configuredMaxBytes) && configuredMaxBytes > 0 ? configuredMaxBytes : undefined,
     idleMs: Number(process.env.SFD_IDLE_MINUTES ?? 60) * 60_000,
     isStale,
+    hasBackgroundWork: () => jobs.activeCount() > 0,
+    onElected: () => jobs.activateSnapshot(),
+    onDrain: () => jobs.releaseSnapshot({ unlink: !p.pipeFile }),
+    onEndpointRemoved: () => jobs.releaseSnapshot({ unlink: true }),
     onExit: (/** @type {string} */ reason) => {
+      jobs.shutdown();
       supervisor.shutdown();
       log.info(`exiting (${reason})`);
       cleanupPid();
       void exit(0);
     }
   });
+  activeSocket = srv.socket;
   let signalled = false;
   const onSignal = (/** @type {string} */ sig) => {
     if (signalled) { log.warn(`${sig} again; exiting now`); cleanupPid(); void exit(1); }
@@ -70,4 +80,4 @@ try {
 writeFileSync(p.pid, String(process.pid));
 process.on("unhandledRejection", reason => log.error("unhandled rejection", { error: reason }));
 process.on("uncaughtException", error => log.error("uncaught exception", { error }));
-log.info(`sfd ${VERSION} listening on ${p.socket} (pid ${process.pid}, sf ${sf.version})`);
+log.info(`sfd ${VERSION} listening on ${activeSocket} (pid ${process.pid}, sf ${sf.version})`);

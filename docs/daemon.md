@@ -14,10 +14,12 @@ Source: `src/server.mjs` (socket server: framing, envelope validation, dispatch,
 the active count, the per-connection abort signal, idle and drain), `src/daemon.mjs` (entry point: process error
 handlers, handler and supervisor wiring, logger, signal drain, pid file), `src/client.mjs`
 (writes one request line), `src/paths.mjs` (runtime directory, socket, pid and log
-locations), and the worker eviction in `src/plugin/supervisor.mjs`. Tests:
+locations), `src/pipe-auth.mjs` (Windows named pipe mutual authentication, endpoint
+file handling and ACL checks), and the worker eviction in `src/plugin/supervisor.mjs`. Tests:
 `test/server.test.mjs` (protocol, against an in-process server), `test/cli.test.mjs`
 (end to end, including a SIGTERM drain), `test/plugin-worker.test.mjs` (worker
-replacement), `test/paths.test.mjs` (runtime directory checks and memoization) and
+replacement), `test/paths.test.mjs` (runtime directory checks and memoization),
+`test/pipe-auth.test.mjs` (mutual HMAC auth, SDDL/ACL parsing and endpoint file checks) and
 `test/client.test.mjs` (boot log truncation at spawn). The daemon log, its access
 records and rotation are in [logging.md](logging.md).
 
@@ -26,13 +28,16 @@ records and rotation are in [logging.md](logging.md).
 | File | Location | Notes |
 | --- | --- | --- |
 | Socket `sfd.sock` | `$XDG_RUNTIME_DIR/sfd-<uid>/` or the system temp directory | Directory mode `0700`, socket mode `0600`. Removed when the server drains. A dead socket left by a crash is replaced on the next start. |
-| Named pipe | `\\.\pipe\sfd-<hash>` on Windows | Disappears with its owner, so it is never unlinked. Windows default pipe permissions grant other local users read access; the pipe name is not an access control. |
+| Named pipe | `\\.\pipe\sfd-<32-hex>` on Windows | Generated randomly per daemon start (128 bits) and recorded in `sfd.pipe.json`. Disappears with its owner, so it is never unlinked. Protected by mutual HMAC-SHA256 authentication because libuv creates pipes with Windows' default DACL (see [Windows named pipe security](#windows-named-pipe-security)). |
+| Pipe endpoint `sfd.pipe.json` | Runtime directory on Windows (`%LOCALAPPDATA%\sfd\`) | Holds `{v: 1, pipe, secret}` (random pipe name and 256-bit IPC secret, never a Salesforce token). Created via temp file with a protected user-only ACL applied and verified before writing secret bytes, then atomically renamed. Removed on exit under `sfd.lock` only if it still names this daemon's pipe. |
+| Start lock `sfd.lock` | Runtime directory when `sfd.pipe.json` is used | Transient atomic lock (temp file + hard link) holding `{pid, token, startedAt}` (no secrets) that serializes daemon election, bind, endpoint publication, and endpoint removal on drain. Stale dead-owner locks are reclaimed only via token-keyed `sfd.lock.reclaim.<key>` claims; live owners are never broken by age, and publication checks lock ownership. Removed immediately once the endpoint is published or cleaned up. |
 | Pid file `sfd.pid` | Runtime directory (`%LOCALAPPDATA%\sfd\` on Windows) | Written after the server listens. Removed on exit only if it still holds this process's pid. |
+| Jobs snapshot `jobs.json` | Same directory | Token-free snapshot of active and recent completed jobs (metadata, status and latest progress event, tagged with an opaque `owner` ID; expires 24 h after completion). Jobs do not survive a daemon restart; only the elected daemon clears stale snapshots, publishes updates, or removes its own snapshot on drain. |
 | Log `sfd.log` | Same directory | JSON lines written by the daemon's logger (`src/log.mjs`). Rotated to `sfd.log.1` while running. See [logging.md](logging.md). |
 | Boot log `sfd.boot.log` | Same directory | The spawned daemon's stdout and stderr, truncated by `startDaemon()` at each spawn. Holds startup failures that happen before the logger opens. See [logging.md](logging.md#the-boot-log). |
 
-`SFD_RUNTIME_DIR` moves the socket, pid and log files. Access tokens are never
-written to these files.
+`SFD_RUNTIME_DIR` moves the socket, pid and log files and, on Windows, the
+`sfd.pipe.json` endpoint file. Access tokens are never written to these files.
 
 ## Runtime directory
 
@@ -54,8 +59,107 @@ Without `--sf-json`, the CLI prints it as `sfd daemon error: ...` on stderr with
 log line. With `--sf-json` it prints the sf-style error envelope instead. Beyond that mode
 reset, a refused directory is not repaired automatically, because silently
 fixing a symlink or a directory another user owns would hide the problem. Remove the directory or point `SFD_RUNTIME_DIR` at one you own. A
-refused directory is checked again on the next call. On Windows the directory is
-only created and is not checked for owner or ACL.
+refused directory is checked again on the next call. On Windows,
+`ensureTrustedWindowsNamespace()` inspects the entire ancestor chain from the
+drive root down to the runtime directory in a single PowerShell call. Every
+ancestor must not be a symbolic link or reparse point, must be owned by the
+current user, `BUILTIN\Administrators`, `NT AUTHORITY\SYSTEM`, or
+`NT SERVICE\TrustedInstaller`, must have a valid non-null DACL with supported
+ACE types only, and must not grant non-inherit-only replacement or ACL-hijack
+rights (`DELETE`, `FILE_DELETE_CHILD`, `WRITE_DAC`, `WRITE_OWNER`,
+`GENERIC_WRITE`, `GENERIC_ALL`, or `FILE_ALL_ACCESS`) to other principals.
+Ancestors are never modified automatically; any unsafe ancestor (such as a
+shared or replaceable parent under a custom `SFD_RUNTIME_DIR`) is refused with
+`RuntimeDirError` (exit 3). On the leaf directory itself, the owner must be the
+current user, `BUILTIN\Administrators` or `NT AUTHORITY\SYSTEM`; if inherited
+ACEs grant access to other principals, `icacls /inheritance:r /grant:r` restricts
+the leaf directory to those three SIDs, and any remaining unsafe explicit ACE,
+invalid descriptor, or foreign owner fails closed with `RuntimeDirError`
+(exit 3).
+
+## Windows named pipe security
+
+libuv calls `CreateNamedPipeW` with `lpSecurityAttributes = NULL`, so Windows
+assigns the default security descriptor, which grants full control to
+`LocalSystem`, `Administrators` and the creator-owner, and **read access** to
+`Everyone` and the anonymous account. Because Node.js has no built-in way to pass
+custom `SECURITY_ATTRIBUTES` without a native addon or a post-`listen()` race,
+`sfd` protects the Windows IPC channel with defense in depth:
+
+1. **Unpredictable pipe name and serialized election.** Each daemon start listens
+   on a fresh 128-bit random pipe name (`\\.\pipe\sfd-<32-hex>`), preventing
+   pre-start pipe squatting against the legacy predictable name
+   (`\\.\pipe\sfd-<16-hex>`, exposed as `legacyPipePath()` / `paths().legacySocket`
+   for migration only). Because `\\.\pipe\` is enumerable by local users on
+   Windows, the name is never relied on as a secret. Election, bind,
+   `sfd.pipe.json` publication, and endpoint removal during `drain()` are
+   serialized per runtime directory via `sfd.lock` (atomically published via
+   temp file + hard link) with token-keyed `sfd.lock.reclaim.<key>`
+   stale-recovery claims so concurrent recoverers cannot delete a successor's
+   lock and a draining daemon cannot unlink a replacement endpoint. Locks held
+   by a living PID are never broken based on age, and `startServer()` re-checks
+   lock ownership before publishing `sfd.pipe.json`. When `sfd.lock` is
+   contended during `drain()`, the draining daemon waits for the lock before
+   checking/removing `sfd.pipe.json` (and delays `onExit` until cleanup
+   completes) rather than performing an unlocked read/compare/unlink. If lock
+   acquisition or cleanup fails (for example, the runtime directory was
+   removed), the failure is logged (`endpoint cleanup failed`) without unlinking
+   unlocked files and drain still completes. `sfd
+   start`, `sfd status --json`, and the daemon startup log report the active
+   random pipe.
+2. **Private endpoint file (`sfd.pipe.json`).** The daemon writes
+   `{v: 1, pipe, secret}` (a 256-bit CSPRNG secret for local IPC only, never a
+   Salesforce access token) to an exclusively created empty temp file, keeps
+   the file descriptor open while applying and verifying a **protected** (`D:P`)
+   user-only Windows DACL (`SYSTEM`, `Administrators`, and the current user SID)
+   **before** writing any secret bytes, verifies `(dev, ino)` file identity
+   before and after ACL checks and before rename, and atomically renames it into
+   place. The verifier reads full Owner+DACL SDDL via `Get-Acl` and fails closed
+   on missing/unrecognized owner, missing/null/empty/malformed DACL, unsupported
+   ACE types (allowing only `A`, `OA`, `D`, `OD`), or unprotected endpoint
+   DACLs. On read, `readPipeEndpoint()` holds a single open file descriptor
+   across identity checks, ACL verification, and reading, rejecting symlinks,
+   oversized files, identity changes, unsafe ACLs, and any pipe path that does
+   not match `\\.\pipe\sfd-<32-hex>` (preventing SMB/NTLM relay redirection such
+   as `\\attacker\pipe\...`).
+3. **Mutual HMAC-SHA256 challenge-response.** Before any request or response
+   travels over the pipe, client and server authenticate each other with fresh
+   32-byte per-connection nonces and domain-separated HMAC-SHA256 proofs
+   (`timingSafeEqual`). The raw secret never crosses the pipe:
+   - The server sends **zero bytes** until it receives a valid client hello, so
+     a read-only (`GENERIC_READ`) local account cannot receive responses or
+     challenges.
+   - The client verifies `serverProof` **before** sending `clientProof`,
+     `reqMac`, or the request JSON, so a pipe squatter cannot steal requests or
+     impersonate the client.
+   - `clientProof` and `reqMac` (binding the exact request line bytes) are
+     verified before the server parses, logs, dispatches, or counts the request.
+     Invalid or oversized auth frames (over 1024 bytes or 5 s) close silently
+     without touching `active` or the idle timer.
+4. **Threat assessment.** This design blocks unauthorized request execution,
+   response disclosure to read-only accounts, pre-start pipe squatting, request
+   tampering, and SMB/NTLM relay via the endpoint file. It does not defend
+   against an already-compromised current-user account, `SYSTEM`, or local
+   `Administrators`, which can read `sfd.pipe.json` and daemon memory directly.
+   A local user who cannot write to the pipe may still attempt read-only
+   connections to exhaust pipe instances briefly; the 5-second handshake timeout
+   reclaims those slots.
+5. **Migration from pre-upgrade daemons.** Older sfd versions listened on the
+   legacy predictable pipe `\\.\pipe\sfd-<16-hex>` without `sfd.pipe.json`. When
+   `sfd.pipe.json` is absent:
+   - Requests are **never** sent unauthenticated to the legacy pipe.
+   - Auto-starting commands and explicit `sfd start` send a single content-free
+     `{op: "ping", v: "migration"}` to the legacy pipe (500 ms timeout) **before**
+     spawning a new daemon so a pre-upgrade daemon drains on version mismatch
+     even if the replacement publishes `sfd.pipe.json` immediately.
+   - `sfd status` reports `sfd not running` until an authenticated daemon starts.
+   - `sfd stop` sends `{op: "stop"}` to the legacy pipe (500 ms timeout) to shut
+     down a pre-upgrade daemon if one is still running.
+
+To reproduce cross-account verification on a Windows host with a second local
+account, run `scripts/verify-windows-pipe-security.ps1` (either with
+`-UserName`/`-Password`, `SFD_WIN_TEST_USER`/`SFD_WIN_TEST_PASSWORD`, or
+elevated with `-CreateTempUser`).
 
 ## Logging
 
@@ -127,13 +231,22 @@ part of the contract:
   the active count. Their org jobs continue; the daemon log records the job ID
   when known. The library poll is not cancelled and can keep running after the
   reply is gone. Queue and tracking effects are in
-  [source-tracking.md](source-tracking.md#serialization).
+  [source-tracking.md](source-tracking.md#serialization). A `--async` job is not
+  tied to its request: the disconnect does not stop it (see [jobs.md](jobs.md)).
 - The idle timer (`SFD_IDLE_MINUTES`, default 60) drains with reason `idle` only
-  when `active` is zero.
+  when `active` is zero and no background jobs are running (`hasBackgroundWork`).
+  If background jobs are still running when the timer fires, the idle timer
+  re-arms instead of draining.
 - `drain(reason)` stops accepting connections, removes the socket file and calls
   `onExit` once `active` reaches zero. In-flight requests finish first. `onExit`
-  in `src/daemon.mjs` shuts down the plugin supervisor (all workers), logs
-  `exiting (<reason>)`, removes the pid file and flushes the log before exit, with a one-second deadline.
+  in `src/daemon.mjs` shuts down the job store and the plugin supervisor (all
+  workers), logs `exiting (<reason>)`, removes the pid file and flushes the log
+  before exit, with a one-second deadline.
+- Background jobs do not count toward `active`, so a drain does not wait for them.
+  `jobs.shutdown()` aborts each running job locally and clears the store, but it
+  does not cancel org-side work: a deploy or test keeps running in Salesforce.
+  Drains with reasons `stop`, `version`, `stale` and `signal` all do this. See
+  [jobs.md](jobs.md#daemon-lifecycle).
 
 ## Signals
 

@@ -110,6 +110,7 @@ export function validateCliTable(table, operations) {
     if (command.sf !== undefined && (!words(command.sf) || (descriptor && command.sf.join(":") !== descriptor.cliId))) report("sf must match cliId words");
     const formatter = command.formatter;
     if (formatter !== undefined && !["table", "csv", "summary", "json"].includes(formatter) && !(isObject(formatter) && relativePath(formatter.module))) report("invalid formatter or module path");
+    if (command.parityIgnore !== undefined && (!Array.isArray(command.parityIgnore) || !command.parityIgnore.every((/** @type {any} */ entry) => nonempty(entry)))) report("parityIgnore must be an array of non-empty strings");
     if (!Array.isArray(command.flags)) { report("flags must be an array"); continue; }
     const flags = new Set(), chars = new Set();
     const shape = descriptor?.optionsSchema?.shape;
@@ -130,6 +131,7 @@ export function validateCliTable(table, operations) {
       if (Object.hasOwn(host, flag.name) && flag.char !== undefined && flag.char !== host[flag.name]) report("host flag has conflicting char");
       if (["o", "h"].includes(flag.char) && host[flag.name] !== flag.char) report("flag char is reserved by host");
       if (["json", "plan", "help", "quiet"].includes(flag.name) && (flag.type !== "boolean" || flag.option !== undefined || flag.multiple)) report("host boolean flag cannot map an option or repeat");
+      if (flag.name === "async" && (flag.type !== "boolean" || flag.option !== undefined || flag.multiple)) problems.push(`warning: ${command.operation}: --async collides with host background job flag; plugin flag takes precedence and host --async is unavailable for this command`);
       if (["target-org", "api-version"].includes(flag.name) && (flag.type !== "string" || flag.multiple)) report("host value flag must be a single string");
     }
   }

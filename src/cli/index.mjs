@@ -21,17 +21,23 @@ import agentsInstall from "./agents-install.mjs";
 import discover from "./discover.mjs";
 import op from "./op.mjs";
 import pluginList from "./plugin-list.mjs";
+import jobStatus from "./job-status.mjs";
+import jobWait from "./job-wait.mjs";
+import jobCancel from "./job-cancel.mjs";
+import jobList from "./job-list.mjs";
 import start from "./start.mjs";
 import stop from "./stop.mjs";
 import status from "./status.mjs";
 import reload from "./reload.mjs";
 import pluginInit from "./plugin-init.mjs";
+import pluginCheck from "./plugin-check.mjs";
+import pluginParity from "./plugin-parity.mjs";
 
 // Keep this import graph synchronous and free of the client for hook consumers.
 export const cliCommands = Object.freeze([
   help, query, apex, rest, describe, impact, record, listMetadataTypes, listMetadata,
   deploy, retrieve, tracking, apexTest, logs, logsGet, org, orgList, hook, agentsSnippet,
-  agentsInstall, discover, op, pluginList, start, stop, status, reload, pluginInit
+  agentsInstall, discover, op, pluginList, jobStatus, jobWait, jobCancel, jobList, start, stop, status, reload, pluginInit, pluginCheck, pluginParity
 ]);
 
 export const commandsByName = new Map(cliCommands.map(command => [command.name, command]));

@@ -20,7 +20,7 @@ race, scoped session error and cache-size cases). The soak case runs with
 | `orgs` (`Org` objects, which hold connections) | alias | yes | the alias, and any alias for the same username |
 | `usernames` (alias to username) | alias | yes | the same keys |
 | `traces` (TraceFlag state) | alias | yes | the same keys |
-| `typeCache` (metadata type lists) | alias | yes | the same keys |
+| `typeCache` (metadata type lists, 10-minute TTL) | alias and API version | yes | the same keys |
 | Impact automation, Process Builder metadata, and `--graph` second-hop reads | alias, API version, target (for automation), and inactive flag; graph reads add the parent result's fetch time | yes | the same keys |
 | `sobjectCache`, `globalCache` (sObject describes, 10-minute TTL) | alias, API version, and for individual describes the object and Tooling flag | yes | the same keys |
 | `safetyTypes`, `cachedTypes`, `cachedUsernames`, `org-types.json` | username | only on `sfd reload`; an auth change keeps known types and drops alias entries whose alias now names another username. Unknown results expire immediately and are never persisted. | no; known org types are kept |
@@ -34,7 +34,9 @@ forwarding apply. Successful deploys and plugin writes clear describe and
 impact caches for the target alias and any cached aliases for the same
 username. A deploy that stops polling without a result also clears these
 caches because the org job may still apply. Validation-only deploys keep both
-caches. Describe and impact entries expire after ten minutes.
+caches. Describe, metadata-type and impact entries expire after ten minutes. Each lookup
+sweeps expired entries for that alias before reading or inserting, so stale
+entries do not linger when only other keys are queried.
 `sfd describe --fresh` and `sfd record --fresh` refresh the describes for
 the target username. `sfd impact --fresh` clears the selected alias before fetching.
 
@@ -153,12 +155,17 @@ queued function. Retries therefore stay inside the queue too. A new caller of
   readers, and the `clearProjects()` guard throwing outside the queue; a scoped
   session error that keeps another org's `Org` and all safety types; and the
   soak case.
-- The soak case runs 5,000 queries over 20 aliases. Every 500 iterations it
-  runs `reload`, every 1,000 it adds a `.json` file to `~/.sfdx`, and every 50 it
-  simulates a session error. It asserts that every `sizes()` count stays at or
-  below 20. With `global.gc` available (`npm run test:soak`) it also asserts
-  that `heapUsed` grows by less than 20 MB between iterations 1,000 and 5,000.
-  Plain `npm test` runs the size checks and skips the heap check.
+- The soak case runs 5,000 queries over 20 aliases, periodically running
+  describes with unique object names and metadata-type lookups as the injected
+  clock advances past the 10-minute TTL. Every 500 iterations it runs `reload`,
+  every 1,000 it adds a `.json` file to `~/.sfdx`, and every 50 it simulates a
+  session error. It asserts that every `sizes()` count (`orgs`, `traces`,
+  `typeCache`, `safetyTypes`, `sobjectCache`, `globalCache`, `impactCache`)
+  stays at or below 20, counting inner entries for the nested describe,
+  metadata-type and impact caches. With `global.gc` available
+  (`npm run test:soak`) it also asserts that `heapUsed` grows by less than 20 MB
+  between iterations 1,000 and 5,000. Plain `npm test` runs the size checks and
+  skips the heap check.
 - `sizes()` and `clearProjects` are non-enumerable test hooks on the handlers
   object. Do not rely on them from production code.
 

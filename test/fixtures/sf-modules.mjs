@@ -163,8 +163,8 @@ export function orgListFixture(t) {
   return { handlers, fields, aliases, defaults, calls, behavior, home, warnings, setListingError: error => { listingError = error; } };
 }
 
-export function metadataFixture() {
-  const fixtureData = fixture();
+export function metadataFixture(options) {
+  const fixtureData = fixture(options);
   const { conn, calls } = fixtureData;
   calls.describes = [];
   calls.lists = [];

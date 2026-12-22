@@ -12,9 +12,10 @@ jobs:
     # mirror, and this workflow also fires on master. Only the mirror's release
     # branch may publish the docs site.
     if: github.repository == 'Syntax-Syllogism/sfd' && github.ref == 'refs/heads/release'
-    uses: Syntax-Syllogism/workflows/.github/workflows/docs-publish.yml@workflows/v1
+    uses: Syntax-Syllogism/workflows/.github/workflows/docs-publish.yml@workflows/v3
     with:
       tool_slug: 'sfd'
       public_repo: 'Syntax-Syllogism/sfd'
       site_repo: 'Syntax-Syllogism/Syntax-Syllogism.github.io'
-    secrets: inherit
+    secrets:
+      SITE_PAGES_TOKEN: ${{ secrets.SITE_PAGES_TOKEN }}

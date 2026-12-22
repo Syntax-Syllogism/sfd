@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { formatRetrieve } from "../format.mjs";
@@ -9,6 +10,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "retrieve",
   op: "retrieve",
+  sf: { command: "project retrieve start", flags: [SF_FLAG.org, SF_FLAG.json, SF_FLAG.wait, ["d source-dir", "-d", true, true], ["m metadata", "-m", true, true], ["x manifest", "-x", true], ["c ignore-conflicts", "--ignore-conflicts", false]] },
   options: {
     "source-dir": sharedOptions["source-dir"],
     metadata: sharedOptions.metadata,

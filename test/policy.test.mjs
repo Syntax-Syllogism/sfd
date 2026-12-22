@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, utimesSync, rmSync, readFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, utimesSync, rmSync, readFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_POLICY, builtinEffects, decide, loadPolicy, policyLoader, effectiveOrgType, confirmHash, issueConfirm, consumeConfirm, checkPolicy } from "../src/policy.mjs";
@@ -54,16 +54,23 @@ test("confirmation hashes bind nested inputs and tokens expire and are single us
   const dir = temporary(t);
   const hash = confirmHash({ b: [1, { y: 2, x: 3 }], a: 1 });
   assert.equal(hash, confirmHash({ a: 1, b: [1, { x: 3, y: 2 }] }));
+  const path = join(dir, "confirm", hash);
   issueConfirm(dir, hash);
-  assert.equal(consumeConfirm(dir, "000000000000"), false);
-  assert.equal(consumeConfirm(dir, hash), true);
-  assert.equal(consumeConfirm(dir, hash), false);
+  const issued = statSync(path).mtimeMs;
+  assert.equal(consumeConfirm(dir, "000000000000", issued), false);
+  assert.equal(consumeConfirm(dir, hash, issued), true);
+  assert.equal(consumeConfirm(dir, hash, issued), false);
   issueConfirm(dir, hash);
-  assert.equal(consumeConfirm(dir, hash, Date.now() + 600001), false);
+  assert.equal(consumeConfirm(dir, hash, statSync(path).mtimeMs + 600001), false);
   issueConfirm(dir, hash);
-  const path = join(dir, "confirm", hash), old = new Date(Date.now() - 300000);
+  const old = new Date(Date.now() - 300000);
   utimesSync(path, old, old);
-  assert.ok(Date.parse(issueConfirm(dir, hash)) < Date.now() + 301000);
+  const oldMtime = statSync(path).mtimeMs;
+  const expiresAt = Date.parse(issueConfirm(dir, hash));
+  assert.equal(new Date(expiresAt).toISOString(), new Date(oldMtime + 600000).toISOString());
+  // Ten seconds of slack for filesystem timestamp rounding; a reissued token
+  // would expire about ten minutes from now instead.
+  assert.ok(expiresAt < Date.now() + 310000, `existing approval lifetime was extended: ${new Date(expiresAt).toISOString()}`);
   assert.throws(() => consumeConfirm(dir, "../escape"), { name: "UsageError" });
 });
 

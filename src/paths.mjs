@@ -1,7 +1,8 @@
 import { mkdirSync, chmodSync, lstatSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { PIPE_AUTH_FILE, ensureTrustedWindowsNamespace } from "./pipe-auth.mjs";
 
 /** @type {Map<string, string>} */
 const cache = new Map();
@@ -30,12 +31,14 @@ export function runtimeDir(env = process.env, platform = process.platform) {
   const base = runtimeDirPath(env, platform);
   try {
     mkdirSync(base, { recursive: true, mode: 0o700 });
+    const st = lstatSync(base);
+    if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("is not a directory; remove it");
     if (platform !== "win32") {
-      const st = lstatSync(base);
-      if (st.isSymbolicLink() || !st.isDirectory()) throw new Error("is not a directory; remove it");
       if (process.getuid && st.uid !== process.getuid()) throw new Error(`is owned by uid ${st.uid}; remove it or set SFD_RUNTIME_DIR`);
       chmodSync(base, 0o700);
       if (lstatSync(base).mode & 0o077) throw new Error("is accessible by group or others");
+    } else if (process.platform === "win32") {
+      ensureTrustedWindowsNamespace(resolve(base));
     }
   } catch (e) {
     throw new RuntimeDirError(`sfd runtime dir ${base}: ${e instanceof Error ? e.message : String(e)}`);
@@ -46,16 +49,24 @@ export function runtimeDir(env = process.env, platform = process.platform) {
 
 export function resetPathsCache() { cache.clear(); }
 
-// Windows has no Unix sockets in the filesystem; the daemon listens on a named pipe instead.
-// Pipe names are machine-wide, so derive one per user and runtime dir.
+// Deterministic legacy Windows pipe name used only to discover/drain pre-upgrade daemons.
+// Authenticated Windows daemons listen on a random pipe stored in `sfd.pipe.json`.
+/** @param {string} dir */
+export function legacyPipePath(dir) {
+  const id = createHash("sha256").update(`${userInfo().username}\0${dir.toLowerCase()}`).digest("hex").slice(0, 16);
+  return `\\\\.\\pipe\\sfd-${id}`;
+}
+
+// On POSIX this is the daemon's Unix socket path. On Windows this returns the
+// deterministic legacy pipe name used for pre-upgrade migration discovery; the
+// active authenticated endpoint is recorded in `sfd.pipe.json`.
 /**
  * @param {string} dir
  * @param {NodeJS.Platform} [platform]
  */
 export function socketPath(dir, platform = process.platform) {
   if (platform !== "win32") return join(dir, "sfd.sock");
-  const id = createHash("sha256").update(`${userInfo().username}\0${dir.toLowerCase()}`).digest("hex").slice(0, 16);
-  return `\\\\.\\pipe\\sfd-${id}`;
+  return legacyPipePath(dir);
 }
 
 /** @param {string} socket */
@@ -69,5 +80,13 @@ export function isPipe(socket) {
  */
 export function paths(env = process.env, platform = process.platform) {
   const dir = runtimeDir(env, platform);
-  return { dir, socket: socketPath(dir, platform), log: join(dir, "sfd.log"), pid: join(dir, "sfd.pid") };
+  const socket = socketPath(dir, platform);
+  const legacy = isPipe(socket);
+  return {
+    dir,
+    socket,
+    log: join(dir, "sfd.log"),
+    pid: join(dir, "sfd.pid"),
+    ...(legacy ? { legacySocket: socket, pipeFile: join(dir, PIPE_AUTH_FILE) } : {})
+  };
 }

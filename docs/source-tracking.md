@@ -111,6 +111,10 @@ finishes, times out, or its client disconnects. Disconnected requests waiting
 in the queue are dropped before they start. On disconnect during a deploy or
 retrieve wait, sfd releases the queue and logs the operation, org and job ID.
 The org job is not cancelled, and source tracking is not updated by that wait.
+A `--async` deploy is different: it holds the queue from start until it
+finishes or its cancellation settles, and a client disconnect does not release
+the queue. `test` is not queued (`project: false`) in either mode. See
+[jobs.md](jobs.md#queue-and-source-tracking).
 
 The library poll is not cancelled. It keeps running in the background after the
 queue has moved on, so it can overlap the next deploy, retrieve or `tracking`

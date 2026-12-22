@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { mkdtempSync, symlinkSync, rmSync, chownSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { paths, socketPath, isPipe, resetPathsCache } from "../src/paths.mjs";
+import { paths, socketPath, legacyPipePath, isPipe, resetPathsCache } from "../src/paths.mjs";
 
 test("Unix uses a socket file in the runtime dir", { skip: process.platform === "win32" && "POSIX permission checks need a Unix host" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "sfd-paths-"));
   const p = paths({ SFD_RUNTIME_DIR: dir }, "linux");
   assert.equal(p.socket, join(dir, "sfd.sock"));
   assert.equal(isPipe(p.socket), false);
+  assert.equal(p.legacySocket, undefined);
+  assert.equal(p.pipeFile, undefined);
 });
 
 test("Windows uses a named pipe and never calls process.getuid", t => {
@@ -21,7 +23,10 @@ test("Windows uses a named pipe and never calls process.getuid", t => {
   const p = paths({ SFD_RUNTIME_DIR: dir }, "win32");
   assert.equal(p.dir, dir);
   assert.match(p.socket, /^\\\\\.\\pipe\\sfd-[0-9a-f]{16}$/);
+  assert.equal(p.legacySocket, legacyPipePath(dir));
+  assert.equal(p.socket, p.legacySocket);
   assert.equal(isPipe(p.socket), true);
+  assert.equal(p.pipeFile, join(dir, "sfd.pipe.json"));
   assert.equal(p.log, join(dir, "sfd.log"));
 });
 

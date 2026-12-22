@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { formatLogList } from "../format.mjs";
 import { UsageError } from "../usage-error.mjs";
 
@@ -6,6 +7,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "logs",
   op: "logs",
+  sf: { command: "apex list log", flags: [SF_FLAG.org, SF_FLAG.json] },
   options: {
     count: { type: "string" },
     limit: sharedOptions.limit,

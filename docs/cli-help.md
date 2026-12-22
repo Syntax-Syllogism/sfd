@@ -37,7 +37,7 @@ Adapter-only fields that help does not show directly:
 
 - `confirm: true` adds the `--confirm <hash>` line to the per-command help.
 - `hidden: true` keeps the command out of `COMMANDS`, the help and the snippet.
-  `plugin init` is hidden.
+  `plugin init`, `plugin check` and `plugin parity` are hidden.
 - `helpOptions` adds extra lines under `Common options:` in the per-command help.
   The `help` adapter uses it for `-a, --all` and `-g, --guides`.
 
@@ -89,7 +89,8 @@ Command resolution is in `src/cli/index.mjs` (`matchBuiltin`):
 
 - A two-word name (such as `logs get` or `org list`) is matched first; otherwise
   the first word is used.
-- `hook`, `discover`, `help` and `plugin init` are `runEarly` adapters. `run()`
+- `hook`, `discover`, `help`, `plugin init`, `plugin check` and `plugin parity`
+  are `runEarly` adapters. `run()`
   hands them the raw arguments before the shared parser, so their own argument
   handling applies. `help` uses `commandUsage` inside its `runEarly`.
 - An unknown command with `--help` exits 2. The message `Unknown command: <name>.

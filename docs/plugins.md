@@ -9,14 +9,44 @@ sfd runs experimental v0 plugin operations in isolated warm worker processes.
 
 ```sh
 sfd plugin init [<plugin-root>] [--ops <id,…>] [--write]
+sfd plugin check [<plugin-root>] [--strict] [--json]
+sfd plugin parity <cliId> [-o <org>] [--root <plugin-root>] [--json] [-- <flags>]
 sfd plugin list
 sfd plugin list --json
 sfd op warden.access --options-json '{"users":["a@b.c"]}' -o warden-dev
 sfd op example.change --options-json @options.json --plan
 ```
 
-Use `sfd plugin init --help` for generator usage and `sfd help plugin-api`
-for the authoring guide. `plugin init` is not a separate `sfd help` topic.
+Use `sfd plugin init --help`, `sfd plugin check --help` and
+`sfd plugin parity --help` for usage, and `sfd help plugin-api` for the
+authoring guide. Those subcommands are not separate `sfd help` topics.
+
+`sfd plugin check` validates a plugin statically (`package.json` manifest,
+contained `operations` and `cli` paths, `cli.json` against `cli.schema.json`,
+`oclif.manifest.json` command IDs and mapped flags, vendored `contract.d.ts`
+hash against `packages/sfd-plugin/index.d.ts`, and static scans for forbidden
+`process.cwd()`, `process.exit`, `process.exitCode` and `console.log` calls)
+and dynamically in an isolated worker (`validateOperationModule`,
+`assertConformance`, `validateCliTable` with loaded descriptors, and a runtime
+trap that wraps those globals during stub runs with a throwing connection).
+Pass `--json` for machine output; exit 1 on errors, or on warnings with
+`--strict`.
+
+`sfd plugin parity` runs `sf <cliId> --json` as a child process and the sfd
+plugin call through the client, with the same flags and effective org
+(conflicting `-o`/`--target-org` flags, including clustered short options, are
+rejected). It preflights flags, binds the verified read-only operation
+descriptor (`cliId`, `kind` and `read`/`local-write` effects) to the exact `sf`
+command and daemon dispatch root, and runs the sfd side first so a policy
+denial, dispatch mismatch, or unsuccessful/unauthorized sfd response stops
+before `sf` executes. On Windows it resolves `sf.cmd`
+to the `@salesforce/cli` Node entrypoint (or runs `sf.exe` directly) without a
+shell. It normalizes ISO timestamps and Salesforce IDs, ignores default noise
+fields plus any `parityIgnore` entries from `cli.json`, and diffs the JSON.
+Partial failures (`failures > 0`) and exit/JSON status disagreements fail
+parity with exit 1. `<cliId>` must match the `sf`
+mapping of a command in `--root`'s `cli.json` or in an installed plugin's table;
+otherwise it is a usage error.
 
 `--options-json` accepts JSON, `@file` relative to the caller's directory, or
 `-` for stdin. Without it, options are `{}`. Org selection uses `-o`,
@@ -79,7 +109,10 @@ for example `sfd echo say --text hi`. Flags map to operation option keys;
 integers must be safe integers, file/directory values resolve from the caller's
 cwd, and repeated flags build arrays. Required flags and unknown flags produce
 usage errors. Host flags include `-o`/`--target-org`, `--api-version`,
-`--confirm`, `--json`, `--plan`, `--quiet` and `-h`/`--help`. Direct commands
+`--confirm`, `--json`, `--plan`, `--async`, `--quiet` and `-h`/`--help`. If a
+command declares its own mapped, repeatable or non-boolean `--async` flag, the
+plugin flag wins and host `--async` is unavailable on that direct command (use
+`sfd op <id> --async` instead). Direct commands
 pass the same safety gate as `op`: exit code 4 with a `--confirm` hash. A
 `cli.json` table cannot declare `confirm`, and rewritten sf commands never
 carry it. Built-in namespaces win collisions;
@@ -139,7 +172,8 @@ source and contract-module mtimes, so host code changes replace the daemon.
 Progress and notices travel as NDJSON event lines ahead of the final socket
 response. CLI progress goes to stderr, limited to one line per 250 ms;
 `--quiet` suppresses progress. Closing the client socket aborts the operation's
-signal. A worker that ignores cancellation is killed after five seconds; a
+signal, except for `--async` runs, which continue until they finish or
+`sfd job cancel` is used (see [jobs.md](jobs.md)). A worker that ignores cancellation is killed after five seconds; a
 subsequent call starts a fresh worker. The usual `SFD_TIMEOUT_SECONDS` applies
 (default operation timeout at least 120 seconds).
 

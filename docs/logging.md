@@ -74,6 +74,17 @@ A frame that is not a request object gets a `warn` line `rejected request` with
 `maxRequestBytes` cap) is refused the same way, before any parsing. The payload is
 never logged in either case.
 
+On Windows, a connection that fails the pipe handshake (an oversized or malformed
+auth frame, a bad hello or proof, or a bad request MAC) gets a `warn` line
+`rejected unauthorized connection` with `error: "Unauthorized"`, and no reqId.
+A client that stays silent past the 5-second auth timeout or the 30-second read
+timeout is closed without a log line. Auth frames are never logged. See
+[daemon.md](daemon.md#windows-named-pipe-security).
+
+If endpoint cleanup during `drain()` cannot acquire `sfd.lock` or fails due to a
+filesystem error, the server logs a `warn` line `endpoint cleanup failed` with
+`error` set to the error code or name (never the raw message or path).
+
 ## Redaction
 
 The logger does not scrub fields. Redaction is done at the call site, by choosing

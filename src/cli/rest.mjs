@@ -1,3 +1,4 @@
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { readBody } from "./util.mjs";
 import { UsageError } from "../usage-error.mjs";
 
@@ -5,6 +6,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "rest",
   op: "rest",
+  sf: { command: "api request rest", flags: [SF_FLAG.org, ["X method", "-X", true], ["b body", "--body", true]], positional: true },
   options: {
     method: { type: "string", short: "X" },
     body: { type: "string" }

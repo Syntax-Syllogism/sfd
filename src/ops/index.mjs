@@ -20,7 +20,12 @@ import tracking from "./tracking.mjs";
 import logs from "./logs.mjs";
 import logGet from "./log-get.mjs";
 import test from "./test.mjs";
+import jobStatus from "./job-status.mjs";
+import jobWait from "./job-wait.mjs";
+import jobCancel from "./job-cancel.mjs";
+import jobList from "./job-list.mjs";
 
 /** @type {readonly import("../types.js").BuiltinOp[]} */
 export const ops = Object.freeze([ping, status, reload, org, orgList, query, apex, rest, describe, record, impact,
-  listMetadataTypes, listMetadata, deploy, retrieve, tracking, logs, logGet, test]);
+  listMetadataTypes, listMetadata, deploy, retrieve, tracking, logs, logGet, test,
+  jobStatus, jobWait, jobCancel, jobList]);

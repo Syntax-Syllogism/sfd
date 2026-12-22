@@ -108,6 +108,8 @@ export interface CliCommand {
   sf?: string[];
   flags: CliFlag[];
   formatter?: "table" | "csv" | "summary" | "json" | { module: string };
+  /** Optional field names or dotted paths ignored by `sfd plugin parity`. */
+  parityIgnore?: string[];
 }
 export interface CliFlag {
   /** Long flag name as sf accepts it, e.g. "target-org". */

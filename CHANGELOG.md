@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-22
+
+### Added
+
+- `sfd plugin check` validates a plugin statically and in an isolated worker against the v0 contract. `--strict` fails on warnings; `--json` prints the report
+- `sfd plugin parity <cliId>` compares `sf <cliId> --json` with the sfd plugin result for the same inputs and reports mismatches
+- Optional `parityIgnore` field on plugin `cli.json` commands (`packages/sfd-plugin/cli.schema.json`, `index.d.ts`, `validate.mjs`) for `sfd plugin parity`
+
 ## [0.11.0] - 2026-12-15
 
 ### Changed

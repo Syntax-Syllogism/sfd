@@ -1,8 +1,10 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 /** @type {import("../types.js").CliCommand} */
 export default {
   name: "org",
   op: "org",
+  sf: { command: "org display", flags: [SF_FLAG.org, SF_FLAG.json] },
   options: {
     "sf-json": sharedOptions["sf-json"]
   },

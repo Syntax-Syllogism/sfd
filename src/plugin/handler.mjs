@@ -1,8 +1,14 @@
 // @ts-check
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { findProjectDir } from "../project.mjs";
 import { errorEnvelope, failure } from "./envelope.mjs";
 import { effectsExceeding } from "../../packages/sfd-plugin/validate.mjs";
 import { createRegistry } from "./registry.mjs";
+/** @param {string} path */
+function normalizeRoot(path) {
+  try { return realpathSync(path); } catch { return resolve(path); }
+}
 /** @param {{supervisor: ReturnType<typeof import('./supervisor.mjs').createSupervisor>, resolveOrg: (alias: string) => Promise<any>, projectQueue: (fn: () => Promise<any>) => Promise<any>, refreshAuth?: () => Promise<void>, policyCheck?: (input: any) => any, suggest?: (name: string, names: string[]) => string | undefined, clearMetadata?: (alias: string, username: string) => void}} config */
 export function createPluginHandler({ supervisor, resolveOrg, projectQueue, refreshAuth = async () => {}, suggest = () => undefined, policyCheck = () => ({ decision: "allow" }), clearMetadata = () => {} }) {
   const registry = createRegistry(supervisor);
@@ -16,6 +22,20 @@ export function createPluginHandler({ supervisor, resolveOrg, projectQueue, refr
       if (!plugin || !descriptor) {
         const suggestion = suggest(req.operation, names);
         return failure("unknown-operation", `Unknown operation: ${req.operation}.${suggestion ? ` Did you mean ${suggestion}?` : ""}`);
+      }
+      if (req.expectedRoot !== undefined) {
+        if (typeof req.expectedRoot !== "string" || !req.expectedRoot) return failure("plugin-mismatch", "Invalid expected plugin root");
+        const actualRoot = normalizeRoot(plugin.root);
+        const expectedRoot = normalizeRoot(req.expectedRoot);
+        if (actualRoot !== expectedRoot) {
+          return failure("plugin-mismatch", `Operation ${req.operation} resolves to ${actualRoot}, not expected root ${expectedRoot}`);
+        }
+      }
+      if (req.expectedCliId !== undefined && descriptor.cliId !== req.expectedCliId) {
+        return failure("plugin-mismatch", `Operation ${req.operation} cliId (${String(descriptor.cliId)}) does not match expected cliId (${String(req.expectedCliId)})`);
+      }
+      if (req.expectedKind !== undefined && descriptor.kind !== req.expectedKind) {
+        return failure("plugin-mismatch", `Operation ${req.operation} kind (${String(descriptor.kind)}) does not match expected kind (${String(req.expectedKind)})`);
       }
       if (!["run", "plan", "apply"].includes(req.mode)) return failure("usage", "Invalid operation mode");
       if (req.mode === "plan" && descriptor.kind === "read") return failure("usage", "--plan requires a write operation");

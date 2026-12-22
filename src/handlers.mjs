@@ -6,7 +6,11 @@ import { sfRequire } from "./sf-root.mjs";
 import { createPluginHandler } from "./plugin/handler.mjs";
 import { createOrgSession } from "./org-session.mjs";
 import { ensureTrace, metadataSuggestion, serial, throwIfAborted } from "./sf-util.mjs";
+import { createJobStore } from "./jobs.mjs";
+import { UsageError } from "./usage-error.mjs";
 import { ops } from "./ops/index.mjs";
+
+const ASYNC_OPS = new Set(["deploy", "test"]);
 
 export { ensureTrace, metadataSuggestion, serial };
 
@@ -19,6 +23,7 @@ export { ensureTrace, metadataSuggestion, serial };
  * @property {string} [home]
  * @property {(id: string) => any} [load]
  * @property {any} [supervisor]
+ * @property {ReturnType<typeof createJobStore>} [jobs]
  * @property {NodeJS.ProcessEnv} [env]
  * @property {(username?: string) => void} [onAuthChanged]
  * @property {(message: string) => void} [log]
@@ -28,7 +33,8 @@ export { ensureTrace, metadataSuggestion, serial };
  * @param {string} sfRoot
  * @param {HandlerOptions} [options]
  */
-export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRoot), supervisor, env = process.env, onAuthChanged = () => {}, log = console.error, now } = {}) {
+export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRoot), supervisor, jobs, env = process.env, onAuthChanged = () => {}, log = console.error, now } = {}) {
+  const jobStore = jobs ?? createJobStore({ log });
   // The Salesforce libraries are loaded from the user's sf install at runtime.
   const core = load("@salesforce/core");
   const { Duration } = load("@salesforce/kit");
@@ -51,7 +57,7 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   const session = createOrgSession({ core, home, env, onAuthChanged, now });
   const getPolicy = policyLoader({ home, env });
 
-  const plugin = supervisor && createPluginHandler({ supervisor, projectQueue, refreshAuth: session.refreshIfAuthChanged,
+  const pluginRaw = supervisor && createPluginHandler({ supervisor, projectQueue, refreshAuth: session.refreshIfAuthChanged,
     suggest: metadataSuggestion,
     clearMetadata: (alias, username) => {
       session.clearDescribes(alias, username);
@@ -64,6 +70,21 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
       return { alias, username: org.getUsername(), apiVersion: conn.getApiVersion(), instanceUrl: conn.instanceUrl, type: await session.orgType(alias, org) };
     }
   });
+  /** @type {Handler | undefined} */
+  const plugin = pluginRaw ? async (args, transport) => {
+    if (args?.async) {
+      if (args.mode === "plan") throw new UsageError("--async cannot be combined with --plan.");
+      const targetOrg = typeof args.targetOrg === "string" ? args.targetOrg : undefined;
+      const operation = typeof args.operation === "string" ? args.operation : undefined;
+      return jobStore.start({
+        op: "plugin",
+        operation,
+        org: targetOrg,
+        run: jobCtx => pluginRaw(args, { signal: jobCtx.signal, emit: jobCtx.emit })
+      });
+    }
+    return pluginRaw(args, transport);
+  } : undefined;
 
   /**
    * @param {string} operation
@@ -76,7 +97,7 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
     if (effects[0] !== "read" || Object.values(policy.rules).some(row => row.read !== "allow")) {
       const org = await session.withConn(args.org, (_conn, found) => found, { retry: true });
       const username = org.getUsername();
-      const { confirm, op, v, raw, ...options } = args;
+      const { confirm, op, v, raw, async: _async, ...options } = args;
       checkPolicy({ operation, username, alias: args.org, options, effects,
         orgType: await session.orgType(args.org, org), policy, runtimeDir: session.runtimeDir(), confirm });
       return username;
@@ -89,22 +110,36 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   /** @type {(op: BuiltinOp) => Handler} */
   const wrap = op => async (args, transport) => {
     const checkedUsername = op.policy ? await policyGate(op.name, args, op.effects(args)) : undefined;
-    /** @type {OpContext} */
-    const ctx = { session, core, Duration, sdr, apex, tracking, home, getPolicy, clearProjects,
-      signal: transport?.signal, emit: transport?.emit, warn: transport?.log?.warn ?? log, state: {} };
-    const exec = () => {
-      if (op.needsOrg === false) return op.run(ctx, args);
-      const retry = (typeof op.retry === "function" ? op.retry(args) : op.retry) === "safe";
-      return session.withConn(args.org, (conn, org) => {
-        const username = org.getUsername();
-        if (checkedUsername !== undefined && username !== checkedUsername) {
-          throw Object.assign(new Error(`Target org changed while waiting: ${args.org ?? "(default)"} now resolves to ${username}, approved for ${checkedUsername}. Re-run the command.`),
-            { errorCode: "org-changed" });
-        }
-        return op.run({ ...ctx, conn, org }, args);
-      }, { retry, backoff: op.backoff ?? retry, write: op.write, deployId: () => ctx.state.deployId });
+    /** @param {import("./jobs.mjs").JobContext} [jobCtx] */
+    const execute = jobCtx => {
+      /** @type {OpContext} */
+      const ctx = {
+        session, core, Duration, sdr, apex, tracking, home, getPolicy, clearProjects, jobs: jobStore,
+        signal: jobCtx?.signal ?? transport?.signal,
+        emit: jobCtx?.emit ?? transport?.emit,
+        onCancel: jobCtx?.onCancel,
+        isCancelRequested: jobCtx?.isCancelRequested,
+        warn: transport?.log?.warn ?? log,
+        state: {}
+      };
+      const exec = () => {
+        if (op.needsOrg === false) return op.run(ctx, args);
+        const retry = (typeof op.retry === "function" ? op.retry(args) : op.retry) === "safe";
+        return session.withConn(args.org, (conn, org) => {
+          const username = org.getUsername();
+          if (checkedUsername !== undefined && username !== checkedUsername) {
+            throw Object.assign(new Error(`Target org changed while waiting: ${args.org ?? "(default)"} now resolves to ${username}, approved for ${checkedUsername}. Re-run the command.`),
+              { errorCode: "org-changed" });
+          }
+          return op.run({ ...ctx, conn, org }, args);
+        }, { retry, backoff: op.backoff ?? retry, write: op.write, deployId: () => ctx.state.deployId });
+      };
+      return op.project ? projectQueue(exec, ctx.signal) : exec();
     };
-    return op.project ? projectQueue(exec, transport?.signal) : exec();
+    if (args?.async && ASYNC_OPS.has(op.name)) {
+      return jobStore.start({ op: op.name, org: args.org, run: execute });
+    }
+    return execute();
   };
 
   /** @type {Record<string, Handler>} */
@@ -112,7 +147,8 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   for (const op of ops) handlers[op.name] = wrap(op);
   Object.defineProperties(handlers, {
     sizes: { value: session.sizes },
-    clearProjects: { value: clearProjects }
+    clearProjects: { value: clearProjects },
+    jobs: { value: jobStore }
   });
   return handlers;
 }

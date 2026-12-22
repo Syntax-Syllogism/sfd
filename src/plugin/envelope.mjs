@@ -8,6 +8,10 @@ export function errorEnvelope(error, retry = "unsafe") {
 }
 /** @param {string} code @param {string} message */
 export function failure(code, message) { return errorEnvelope({ code, message }); }
+/** @param {any} result */
+export function pluginResultExitCode(result) {
+  return !result?.ok ? (result?.code === "usage" ? 2 : 1) : result?.failures > 0 ? 1 : 0;
+}
 /** @param {any} data @param {string[]} warnings @param {number} failures */
 export function success(data, warnings = [], failures = 0) {
   return { ok: true, data, warnings,

@@ -38,19 +38,39 @@ export function matchCommand(argv, table) {
     .find(command => command.name.split(" ").every((/** @type {string} */ word, /** @type {number} */ index) => argv[index] === word));
 }
 
+/** @param {any} command */
+export function hasPluginAsyncFlag(command) {
+  return Boolean(command?.flags?.some((/** @type {any} */ flag) =>
+    flag.name === "async" && (flag.option !== undefined || flag.type !== "boolean" || Boolean(flag.multiple))
+  ));
+}
+
+/**
+ * @param {any} [command]
+ * @returns {Record<string, any>}
+ */
+export function buildCommandOptions(command) {
+  /** @type {Record<string, any>} */
+  const options = Object.fromEntries((command?.flags ?? []).map((/** @type {any} */ flag) => [flag.name, {
+    type: flag.type === "boolean" ? "boolean" : "string", ...(flag.char ? { short: flag.char } : {}), multiple: flag.multiple ?? false
+  }]));
+  const hasDeclaredAsync = Boolean(command?.flags?.some((/** @type {any} */ flag) => flag.name === "async"));
+  Object.assign(options, { "target-org": { type: "string", short: "o" }, "api-version": { type: "string" },
+    confirm: { type: "string" }, json: { type: "boolean" }, plan: { type: "boolean" },
+    ...(!hasDeclaredAsync ? { async: { type: "boolean" } } : {}),
+    quiet: { type: "boolean" }, help: { type: "boolean", short: "h" } });
+  return options;
+}
+
 /**
  * @param {string[]} argv
  * @param {any} command
  * @param {string} [cwd]
- * @returns {{ values: Record<string, any>, options: Record<string, unknown> }}
+ * @returns {{ values: Record<string, any>, options: Record<string, unknown>, hostAsync: boolean }}
  */
 export function parseCommand(argv, command, cwd = process.cwd()) {
-  /** @type {Record<string, any>} */
-  const options = Object.fromEntries(command.flags.map((/** @type {any} */ flag) => [flag.name, {
-    type: flag.type === "boolean" ? "boolean" : "string", ...(flag.char ? { short: flag.char } : {}), multiple: flag.multiple ?? false
-  }]));
-  Object.assign(options, { "target-org": { type: "string", short: "o" }, "api-version": { type: "string" },
-    confirm: { type: "string" }, json: { type: "boolean" }, plan: { type: "boolean" }, quiet: { type: "boolean" }, help: { type: "boolean", short: "h" } });
+  const options = buildCommandOptions(command);
+  const pluginAsync = hasPluginAsyncFlag(command);
   const { values, positionals } = parseArgs({ args: argv.slice(command.name.split(" ").length), options, allowPositionals: true });
   if (positionals.length) throw new UsageError("Plugin command does not accept positional arguments.");
   /** @type {Record<string, unknown>} */
@@ -70,14 +90,17 @@ export function parseCommand(argv, command, cwd = process.cwd()) {
     };
     if (flag.option) Object.defineProperty(parsed, flag.option, { value: Array.isArray(value) ? value.map(convert) : convert(value), enumerable: true });
   }
-  return { values, options: parsed };
+  return { values, options: parsed, hostAsync: !pluginAsync && Boolean(values.async) };
 }
 
 /** @param {any} command */
 export function pluginManual(command) {
+  const hostFlags = hasPluginAsyncFlag(command)
+    ? "  --json  --plan  --quiet  -h, --help"
+    : "  --json  --plan  --async  --quiet  -h, --help";
   return [`sfd ${command.name} [flags]`, command.summary, `Effects: ${(command.effects ?? []).join(", ") || "see sfd plugin list"}`,
     ...command.flags.map((/** @type {any} */ f) => `  ${f.char ? `-${f.char}, ` : ""}--${f.name}${f.type === "boolean" ? "" : ` <${f.type}>`}${f.required ? " (required)" : ""}`),
-    "  -o, --target-org <alias>", "  --api-version <version>", "  --confirm <hash>", "  --json  --plan  --quiet  -h, --help", command.docs ?? ""].filter(Boolean).join("\n");
+    "  -o, --target-org <alias>", "  --api-version <version>", "  --confirm <hash>", hostFlags, command.docs ?? ""].filter(Boolean).join("\n");
 }
 
 /**

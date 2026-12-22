@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { COMMANDS, commandHelp } from "../src/commands.mjs";
 import { snippet, upsertSnippet } from "../src/snippet.mjs";
@@ -183,76 +183,64 @@ test("CLI reports target read and write failures as local usage errors", t => {
 
 function installFixture(t) {
   const { cwd, runAt } = fixture(t);
-  const bin = join(cwd, "stub tools");
-  const windows = process.platform === "win32";
-  const stub = windows ? join(bin, "node_modules", "npm", "bin", "npx-cli.js") : join(bin, "npx");
-  mkdirSync(dirname(stub), { recursive: true });
-  if (windows) writeFileSync(join(bin, "npx.cmd"), "@exit /b 99\r\n");
-  writeFileSync(stub, `#!/usr/bin/env node
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const args = process.argv.slice(2);
-    fs.writeFileSync("skills-call.json", JSON.stringify({ cwd: process.cwd(), args }));
-    switch (process.env.SFD_TEST_SKILLS) {
-      case "fail": process.exit(17);
-      case "cancel": console.log("Installation cancelled"); process.exit(0);
-      case "signal": process.kill(process.pid, "SIGTERM"); break;
-      case "no-op": process.exit(0);
-      case "edit": fs.appendFileSync("AGENTS.md", "\\r\\nAdded while skills ran  \\r\\n"); break;
-      case "block-write": fs.symlinkSync(path.join("missing parent", "instructions.md"), "AGENTS.md", "file"); break;
-    }
-    const agent = args[args.indexOf("--agent") + 1];
-    const directory = path.join(agent === "claude-code" ? ".claude" : ".agents", "skills", "sfd");
-    fs.mkdirSync(directory, { recursive: true });
-    fs.copyFileSync(path.join(args[3], "SKILL.md"), path.join(directory, "SKILL.md"));
-    console.log("Installed 1 skill");
-  `, { mode: 0o755 });
+  const empty = join(cwd, "empty-path");
+  mkdirSync(empty);
   return {
     cwd, runAt,
     file: join(cwd, "AGENTS.md"),
-    call: join(cwd, "skills-call.json"),
-    install(args, outcome, directory = cwd) {
-      return runAt(directory, { PATH: [bin, process.env.PATH].join(delimiter), SFD_TEST_SKILLS: outcome }, "agents", "install", ...args);
+    install(args = [], directory = cwd, env = { PATH: empty }) {
+      return runAt(directory, env, "agents", "install", ...args);
     }
   };
 }
 
 test("setup uses the Salesforce project for both artifacts and leaves legacy CLAUDE.md alone", t => {
-  const { cwd, file, call, install } = installFixture(t);
+  const { cwd, file, install } = installFixture(t);
   const child = join(cwd, "child with spaces");
   mkdirSync(child);
   writeFileSync(join(cwd, "sfdx-project.json"), "{}");
   writeFileSync(join(cwd, "CLAUDE.md"), "Legacy instructions\n");
   const args = ["--agent", "claude-code", "--yes"];
-  const result = install(args, undefined, child);
+  const result = install(args, child);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Created AGENTS\.md/);
-  const invoked = JSON.parse(readFileSync(call, "utf8"));
-  assert.equal(invoked.cwd, cwd);
-  assert.deepEqual(invoked.args, ["--yes", "skills@1.11.0", "add", invoked.args[3],
-    "--skill", "sfd", "--project", "--copy", "--no-lockfile", "--no-gitignore", "--no-config",
-    "--agent", "claude-code", "--yes"]);
-  assert.equal(resolve(invoked.args[3]), resolve("skills/sfd"));
   assert.equal(readFileSync(file, "utf8"), `${block}\n`);
   assert.equal(readFileSync(join(cwd, "CLAUDE.md"), "utf8"), "Legacy instructions\n");
   const skill = join(cwd, ".claude", "skills", "sfd", "SKILL.md");
-  assert.match(readFileSync(skill, "utf8"), /^---\r?\nname: sfd\r?\ndescription:/);
-  const before = statSync(file, { bigint: true }).mtimeNs;
+  const bundled = readFileSync(resolve("skills/sfd/SKILL.md"));
+  assert.deepEqual(readFileSync(skill), bundled);
+  const fileBefore = statSync(file, { bigint: true }).mtimeNs;
+  const skillBefore = statSync(skill, { bigint: true }).mtimeNs;
   assert.match(install(args).stdout, /AGENTS\.md already up to date/);
-  assert.equal(statSync(file, { bigint: true }).mtimeNs, before);
+  assert.equal(statSync(file, { bigint: true }).mtimeNs, fileBefore);
+  assert.equal(statSync(skill, { bigint: true }).mtimeNs, skillBefore);
+  writeFileSync(skill, "outdated");
+  assert.match(install(args).stdout, /AGENTS\.md already up to date/);
+  assert.deepEqual(readFileSync(skill), bundled);
   assert.equal(existsSync(join(child, "AGENTS.md")), false);
 });
 
-test("setup preserves CRLF, mode, a peer block and edits made while skills runs", t => {
-  const { cwd, file, call, install } = installFixture(t);
+test("setup maps default and non-claude agents to .agents/skills/sfd with no PATH", t => {
+  for (const args of [[], ["--agent", "codex"], ["--agent", "cursor"]]) {
+    const { cwd, file, install } = installFixture(t);
+    const result = install(args);
+    assert.equal(result.status, 0, result.stderr);
+    const skill = join(cwd, ".agents", "skills", "sfd", "SKILL.md");
+    assert.deepEqual(readFileSync(skill), readFileSync(resolve("skills/sfd/SKILL.md")));
+    assert.equal(existsSync(join(cwd, ".claude")), false);
+    assert.equal(readFileSync(file, "utf8"), `${block}\n`);
+  }
+});
+
+test("setup preserves CRLF, mode and a peer block", t => {
+  const { cwd, file, install } = installFixture(t);
   const prefix = "\uFEFF# Keep  \r\n<!-- other:start -->\r\nOther tool\r\n<!-- other:end -->\r\n";
   writeFileSync(file, `${prefix}<!-- sfd:start -->\r\nold\r\n<!-- sfd:end -->\r\n`);
   if (process.platform !== "win32") chmodSync(file, 0o640);
-  const result = install([], "edit");
+  const result = install([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(JSON.parse(readFileSync(call, "utf8")).cwd, cwd);
-  assert.equal(JSON.parse(readFileSync(call, "utf8")).args.at(-1), "--no-config");
-  assert.equal(readFileSync(file, "utf8"), prefix + block.replaceAll("\n", "\r\n") + "\r\n\r\nAdded while skills ran  \r\n");
+  assert.equal(readFileSync(join(cwd, ".agents", "skills", "sfd", "SKILL.md"), "utf8"), readFileSync(resolve("skills/sfd/SKILL.md"), "utf8"));
+  assert.equal(readFileSync(file, "utf8"), prefix + block.replaceAll("\n", "\r\n") + "\r\n");
   if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o640);
 });
 
@@ -265,8 +253,8 @@ test("setup appends without trimming unrelated instructions", t => {
   assert.equal(readFileSync(file, "utf8"), original + block.replaceAll("\n", "\r\n") + "\r\n");
 });
 
-test("setup rejects bad arguments, malformed blocks and invalid UTF-8 before running skills", t => {
-  const { file, call, install } = installFixture(t);
+test("setup rejects bad arguments, malformed blocks and invalid UTF-8 before writing skills", t => {
+  const { cwd, file, install } = installFixture(t);
   for (const args of [["extra"], ["--agent", ""], ["--agent=--global"], ["--agent", "codex", "--agent", "cursor"]]) {
     assert.equal(install(args).status, 2);
   }
@@ -277,33 +265,29 @@ test("setup rejects bad arguments, malformed blocks and invalid UTF-8 before run
     assert.match(result.stderr, /Malformed sfd block|not valid for encoding utf-8/i);
     assert.deepEqual(readFileSync(file), original);
   }
-  assert.equal(existsSync(call), false);
+  assert.equal(existsSync(join(cwd, ".agents")), false);
+  assert.equal(existsSync(join(cwd, ".claude")), false);
 });
 
-test("setup reports missing npx, child errors and cancellation, and then retries", t => {
+test("setup reports skill destination failures without touching AGENTS.md and supports --help", t => {
   const { cwd, file, install, runAt } = installFixture(t);
-  const empty = join(cwd, "empty");
-  mkdirSync(empty);
-  const env = { PATH: empty };
-  assert.equal(runAt(cwd, env, "agents", "install", "--help").status, 0);
-  const missing = runAt(cwd, env, "agents", "install", "--yes");
-  assert.equal(missing.status, 2, missing.stderr);
-  assert.match(missing.stderr, /Cannot find npx.*Node\.js/);
-  const failures = [["fail", /status 17/], ["cancel", /cancelled/], ["no-op", /did not report an installed skill/]];
-  if (process.platform !== "win32") failures.push(["signal", /cancelled/]);
-  for (const [outcome, error] of failures) {
-    const result = install(["--yes"], outcome);
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stderr, error);
-    assert.equal(existsSync(file), false);
-  }
+  assert.equal(runAt(cwd, { PATH: join(cwd, "empty-path") }, "agents", "install", "--help").status, 0);
+  const target = join(cwd, ".agents", "skills", "sfd", "SKILL.md");
+  mkdirSync(target, { recursive: true });
+  const failed = install(["--yes"]);
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stderr, /Cannot install sfd skill/);
+  assert.match(failed.stderr, /sfd did not write/);
+  assert.equal(existsSync(file), false);
+  rmSync(target, { recursive: true });
   assert.equal(install(["--yes"]).status, 0);
   assert.equal(readFileSync(file, "utf8"), `${block}\n`);
 });
 
 test("setup reports partial success and retries a write through a symlink", { skip: process.platform === "win32" }, t => {
   const { cwd, file, install } = installFixture(t);
-  const result = install(["--yes"], "block-write");
+  symlinkSync(join("missing parent", "instructions.md"), file, "file");
+  const result = install(["--yes"]);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /Installed the sfd skill, but could not update/);
   assert.match(result.stderr, /Cannot write target file/);
@@ -315,7 +299,7 @@ test("setup reports partial success and retries a write through a symlink", { sk
   assert.equal(readFileSync(join(cwd, "missing parent", "instructions.md"), "utf8"), `${block}\n`);
 });
 
-const expectedCommands = "  help [-a | -g] [<command|guide>]\n                        Show command manuals and concept guides\n  query <soql>          Run SOQL (first 2,000 rows by default). --no-limit for all rows; --limit <n>, --tooling, --all, --csv. --sf-json for sf-compatible JSON\n  apex [file]           Run anonymous Apex from a file, -f <file>, or stdin. --log for the full debug log. --sf-json for sf-compatible JSON\n  rest <path>           Call a REST path or a URL on the org's instance. -X <method>, --body <json|@file>\n  describe <sobject>    Compact describe. --tooling, --raw for the full describe, --fresh to refresh cached describes. --sf-json for sf-compatible JSON\n  list-metadata-types   List supported metadata types (cached per org and API version)\n  list-metadata -m <Type>[,<Type>…]\n                        List metadata names. -m repeatable, --folder <name>, --details for audit fields\n  deploy                Deploy source. -d <path> (repeatable), -m <Type[:Name]> (repeatable),\n                        --check-only, -l <test level>, -t <test> (repeatable), -w <minutes>\n  retrieve              Retrieve source. -d <path>, -m <Type[:Name]> or -x <package.xml>,\n                        -w <minutes>, --ignore-conflicts. No selector pulls tracked remote changes\n  tracking              Show source-tracked changes. --local | --remote, --conflicts (conflicts only)\n  test                  Run Apex tests. -n <class> (repeatable), -t <Class.method> (repeatable),\n                        -s <suite> (repeatable), -l <test level>, -c (coverage), -w <minutes>, --logs, --no-trace,\n                        -y/--synchronous (one class; no suites; RunSpecifiedTests only; -w affects socket timeout only)\n  logs                  List recent debug logs. --count/--limit <10>, --user <username>, --no-trace\n  logs get <id|latest>  Print a filtered log. --full for raw text, --no-trace\n  org                   Show the resolved org (username, id, instance, API version). --sf-json for sf-compatible JSON\n  org list [--all] [--status]\n                        List authenticated orgs (local; --status pings). --sf-json for sf-compatible JSON\n  hook <agent|check|install|uninstall>\n                        Integrate with Claude Code, Codex CLI or Gemini CLI\n  start | stop | status | reload\n                        Manage the daemon. reload drops cached orgs and auth state";
+const expectedCommands = "  help [-a | -g] [<command|guide>]\n                        Show command manuals and concept guides\n  query <soql>          Run SOQL (first 2,000 rows by default). --no-limit for all rows; --limit <n>, --tooling, --all, --csv. --sf-json for sf-compatible JSON\n  apex [file]           Run anonymous Apex from a file, -f <file>, or stdin. --log for the full debug log. --sf-json for sf-compatible JSON\n  rest <path>           Call a REST path or a URL on the org's instance. -X <method>, --body <json|@file>\n  describe <sobject>    Compact describe. --tooling, --raw for the full describe, --fresh to refresh cached describes. --sf-json for sf-compatible JSON\n  list-metadata-types   List supported metadata types (cached per org and API version)\n  list-metadata -m <Type>[,<Type>…]\n                        List metadata names. -m repeatable, --folder <name>, --details for audit fields\n  deploy                Deploy source. -d <path> (repeatable), -m <Type[:Name]> (repeatable),\n                        --check-only, -l <test level>, -t <test> (repeatable), -w <minutes>, --async\n  retrieve              Retrieve source. -d <path>, -m <Type[:Name]> or -x <package.xml>,\n                        -w <minutes>, --ignore-conflicts. No selector pulls tracked remote changes\n  tracking              Show source-tracked changes. --local | --remote, --conflicts (conflicts only)\n  test                  Run Apex tests. -n <class> (repeatable), -t <Class.method> (repeatable),\n                        -s <suite> (repeatable), -l <test level>, -c (coverage), -w <minutes>, --logs, --no-trace, --async,\n                        -y/--synchronous (one class; no suites; RunSpecifiedTests only; -w affects socket timeout only)\n  logs                  List recent debug logs. --count/--limit <10>, --user <username>, --no-trace\n  logs get <id|latest>  Print a filtered log. --full for raw text, --no-trace\n  org                   Show the resolved org (username, id, instance, API version). --sf-json for sf-compatible JSON\n  org list [--all] [--status]\n                        List authenticated orgs (local; --status pings). --sf-json for sf-compatible JSON\n  hook <agent|check|install|uninstall>\n                        Integrate with Claude Code, Codex CLI or Gemini CLI\n  job status <id>       Show background job status and latest progress event\n  job wait <id> [--timeout <minutes>]\n                        Wait for a background job to finish and print its result\n  job cancel <id>       Cancel a running background job\n  job list              List background jobs in the daemon\n  start | stop | status | reload\n                        Manage the daemon. reload drops cached orgs and auth state";
 
 test("help renders registered command text from shared metadata", t => {
   const { run } = fixture(t);

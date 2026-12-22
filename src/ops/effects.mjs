@@ -28,7 +28,8 @@ export const EFFECTS = Object.freeze({
   query: read, apex: orgWrite, rest: restEffects, describe: read, record: read, impact: read,
   listMetadataTypes: read, listMetadata: read,
   deploy: orgWrite, retrieve: localWrite, tracking: read,
-  logs: read, logGet: read, test: read
+  logs: read, logGet: read, test: read,
+  jobStatus: read, jobWait: read, jobCancel: read, jobList: read
 });
 
 /**

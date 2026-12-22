@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { cliCommands, commandsByName } from "../src/cli/index.mjs";
-import { COMMANDS, SHARED_OPTIONS } from "../src/commands.mjs";
+import { COMMANDS, COMMON_FLAGS, SHARED_OPTIONS } from "../src/commands.mjs";
 import { ops } from "../src/ops/index.mjs";
 import { allMappings } from "../src/rewrite.mjs";
 import { SF_JSON_COMMANDS } from "../src/sf-json.mjs";
@@ -12,14 +12,14 @@ import { SF_JSON_COMMANDS } from "../src/sf-json.mjs";
 const helpOrder = [
   "help", "query", "apex", "rest", "describe", "impact", "record", "list-metadata-types",
   "list-metadata", "deploy", "retrieve", "tracking", "test", "logs", "logs get", "org",
-  "org list", "hook", "agents-snippet", "agents install", "discover", "op", "plugin list", "start",
-  "stop", "status", "reload"
+  "org list", "hook", "agents-snippet", "agents install", "discover", "op", "plugin list",
+  "job status", "job wait", "job cancel", "job list", "start", "stop", "status", "reload"
 ];
 
 test("registry covers the built-in operations and preserves the public command order", () => {
   const names = cliCommands.map(command => command.name);
   assert.equal(new Set(names).size, names.length);
-  assert.deepEqual(names, [...helpOrder, "plugin init"]);
+  assert.deepEqual(names, [...helpOrder, "plugin init", "plugin check", "plugin parity"]);
   assert.deepEqual(COMMANDS.map(command => command.name), helpOrder);
 
   // The server handles stop directly. The daemon registers the two plugin operations.
@@ -34,14 +34,35 @@ test("registry covers the built-in operations and preserves the public command o
   assert.deepEqual(SF_JSON_COMMANDS, new Set(["query", "describe", "apex", "org", "org list"]));
 });
 
-test("built-in rewrite mappings resolve to the original policy operations", () => {
+test("built-in rewrite mappings resolve to adapters, ops and declared flags in longest-prefix order", () => {
   const expected = {
     "list-metadata-types": "listMetadataTypes", "list-metadata": "listMetadata",
     logs: "logs", "logs get": "logGet", query: "query", test: "test", apex: "apex",
     retrieve: "retrieve", deploy: "deploy", describe: "describe", rest: "rest",
     "org list": "orgList", org: "org"
   };
-  assert.deepEqual(Object.fromEntries(allMappings().map(({ sfd, op }) => [sfd, op])), expected);
+  const mappings = allMappings();
+  assert.deepEqual(Object.fromEntries(mappings.map(({ sfd, op }) => [sfd, op])), expected);
+  const lengths = mappings.map(m => m.sf.split(" ").length);
+  assert.deepEqual(lengths, [...lengths].sort((a, b) => b - a));
+  for (const mapping of mappings) {
+    const adapter = commandsByName.get(mapping.sfd);
+    assert.ok(adapter, `unknown adapter ${mapping.sfd}`);
+    assert.equal(mapping.op, adapter.op, mapping.sfd);
+    for (const [, target] of mapping.flags) {
+      if (!target) continue;
+      if (target.startsWith("--")) {
+        const name = target.slice(2);
+        assert.ok(COMMON_FLAGS.includes(name) || Object.hasOwn(adapter.options ?? {}, name),
+          `${mapping.sfd} rewrite target ${target} missing from adapter options`);
+      } else {
+        const short = target.slice(1);
+        const inCommon = COMMON_FLAGS.some(flag => SHARED_OPTIONS[flag]?.short === short);
+        const inAdapter = Object.values(adapter.options ?? {}).some(option => option.short === short);
+        assert.ok(inCommon || inAdapter, `${mapping.sfd} rewrite target ${target} missing from adapter options`);
+      }
+    }
+  }
 });
 
 const cwd = tmpdir();

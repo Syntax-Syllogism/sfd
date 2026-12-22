@@ -318,8 +318,19 @@ test("an expired session during an optional read is refreshed before caching", a
   assert.equal(f.impact.peak, 4);
 });
 
-test("impact discards reports with exhausted limit retries and keeps permanent warnings", async () => {
+test("impact discards reports with exhausted limit retries and keeps permanent warnings", async t => {
   assert.equal(impact.backoff, false);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Drive the real retry sleeps through the mocked clock instead of waiting on them.
+  const settle = async pending => {
+    let done = false;
+    pending.then(() => { done = true; }, () => { done = true; });
+    while (!done) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(4000);
+    }
+    return pending;
+  };
   for (const errorCode of ["REQUEST_LIMIT_EXCEEDED", "INVALID_TYPE"]) {
     const f = impactFixture();
     const query = f.conn.tooling.query;
@@ -331,10 +342,10 @@ test("impact discards reports with exhausted limit retries and keeps permanent w
       }
       return query(soql);
     };
-    const first = await request(f);
+    const first = await settle(request(f));
     assert.ok(first.warnings.some(warning => warning.includes("trigger read failed")));
     assert.equal(first.transient, undefined);
-    const second = await request(f);
+    const second = await settle(request(f));
     assert.equal(second.cached, !transient);
     assert.equal(second.warnings.some(warning => warning.includes("trigger read failed")), !transient);
     assert.equal(attempts, transient ? 4 : 1);

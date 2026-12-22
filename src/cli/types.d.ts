@@ -10,6 +10,17 @@ export interface CliContext {
 
 export type CliRequest = Record<string, unknown> & { org?: string; waitMinutes?: number; confirm?: string };
 
+/** One sf-to-sfd flag rewrite tuple: [sfNames, sfdFlag (empty drops), takesValue, repeatable?]. */
+export type SfFlagSpec = [sfNames: string, sfdFlag: string, takesValue: boolean, repeatable?: boolean];
+
+/** Rewriter metadata owned by a built-in CLI adapter. */
+export interface SfRewriteMeta {
+  command: string;
+  flags: SfFlagSpec[];
+  required?: string;
+  positional?: boolean;
+}
+
 /** A built-in CLI adapter. Result shapes vary by daemon operation. */
 export interface CliCommand {
   name: string;
@@ -22,6 +33,7 @@ export interface CliCommand {
   targetOrg?: boolean;
   json?: boolean;
   options?: import("node:util").ParseArgsOptionsConfig;
+  sf?: SfRewriteMeta;
   confirm?: boolean;
   health?: boolean;
   defaultWaitMinutes?: number;

@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { formatMetadataList } from "../format.mjs";
 import { split } from "./util.mjs";
 import { UsageError } from "../usage-error.mjs";
@@ -7,6 +8,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "list-metadata",
   op: "listMetadata",
+  sf: { command: "org list metadata", flags: [SF_FLAG.org, SF_FLAG.json, ["m metadata-type", "-m", true], ["folder", "--folder", true]] },
   options: {
     metadata: sharedOptions.metadata,
     folder: { type: "string" },

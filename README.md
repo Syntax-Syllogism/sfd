@@ -43,10 +43,10 @@ version.
 | `sfd describe <sobject>` | Compact describe. `--raw`, `--tooling`, `--fresh` | `sf sobject describe` |
 | `sfd impact <Object>[.<Field>]` | Save-time flows, triggers, validation rules and roll-ups in execution order, plus Agentforce actions that call the Apex or flows found. `--graph mermaid\|dot` shows component dependencies. `--op insert\|update\|delete`, `--inactive`, `--fresh`. [Impact](docs/impact.md) | |
 | `sfd record <id>` | Labeled fields, lookup names, modifier and recent field history. `--all-fields`, `--history <n>`, `--no-history`, `--fresh`. [Record inspection](docs/record.md) | |
-| `sfd deploy -d <path> \| -m <Type[:Name]>` | Deploy source. `--check-only`, `-l <level>`, `-t <test>`, `-w <minutes>` | `sf project deploy start` |
+| `sfd deploy -d <path> \| -m <Type[:Name]>` | Deploy source. `--check-only`, `-l <level>`, `-t <test>`, `-w <minutes>`, `--async` | `sf project deploy start` |
 | `sfd retrieve [-d <path> \| -m <Type[:Name]> \| -x <package.xml>]` | Retrieve source; no selector pulls tracked remote changes. `--ignore-conflicts`, `-w <minutes>` | `sf project retrieve start` |
 | `sfd tracking [--local \| --remote] [--conflicts]` | List local, remote and conflicting source-tracked changes; `--conflicts` shows only conflicts | |
-| `sfd test` | Run Apex tests. `-n <class>`, `-t <Class.method>`, `-s <suite>`, `-l <level>`, `-c` (coverage), `-w <minutes>`, `--logs`, `--no-trace`, `-y/--synchronous` (one class) | `sf apex run test --wait` |
+| `sfd test` | Run Apex tests. `-n <class>`, `-t <Class.method>`, `-s <suite>`, `-l <level>`, `-c` (coverage), `-w <minutes>`, `--logs`, `--no-trace`, `--async`, `-y/--synchronous` (one class) | `sf apex run test --wait` |
 | `sfd logs [--count 10] [--user <username>]` | Recent debug logs, one line each; `--limit` aliases `--count` | `sf apex list log` |
 | `sfd logs get <id\|latest>` | Debug, exception, validation, Flow error and high limit usage lines. `--full` prints raw text | `sf apex get log` |
 | `sfd org list [--all] [--status]` | Local authenticated orgs; `--all` includes expired scratch orgs, `--status` adds live checks | `sf org list --skip-connection-status` |
@@ -55,9 +55,12 @@ version.
 | `sfd agents-snippet [--write [file]]` | Print agent instructions, or write them into `AGENTS.md` or `CLAUDE.md`. See [Using sfd with coding agents](#using-sfd-with-coding-agents) | |
 | `sfd agents install [--agent <id>] [--yes]` | Install the project instructions and bundled sfd skill | |
 | `sfd discover [--since 30d] [--agent claude\|codex\|gemini]… [--project <path>] [--top 10] [--all] [--json] [-h\|--help]` | Report missed sfd opportunities and adoption from local agent transcripts. See [docs/discover.md](docs/discover.md) | |
-| `sfd op <id> [--options-json <json\|@file\|->] [--plan]` | Run a plugin operation or preview its plan; `--quiet` suppresses progress | |
+| `sfd op <id> [--options-json <json\|@file\|->] [--plan] [--async]` | Run a plugin operation or preview its plan; `--quiet` suppresses progress | |
 | `sfd plugin list [--json]` | Plugins, operations, effects and worker memory | |
+| `sfd job status <id> \| wait <id> [--timeout <min>] \| cancel <id> \| list` | Inspect, wait on, cancel or list background jobs started with `--async` (24 h retention after completion; daemon memory + `jobs.json` snapshot). [Background jobs](docs/jobs.md) | |
 | `sfd plugin init [<plugin-root>] [--ops <id,…>] [--write]` | Draft a plugin's `cli.json` from its operations and oclif manifest; review notes go to stderr. See [plugin command tables](#plugin-command-tables) | |
+| `sfd plugin check [<plugin-root>] [--strict] [--json]` | Validate a plugin's manifest, `cli.json`, contract hash and operations against the v0 contract; `--strict` also fails on warnings. See [plugins](docs/plugins.md) | |
+| `sfd plugin parity <cliId> [-o <org>] [--root <plugin-root>] [--json] [-- <flags>]` | Compare `sf <cliId> --json` with the sfd plugin result for the same inputs. Both sides run against the org. See [plugins](docs/plugins.md) | |
 | `sfd start \| stop \| status \| reload` | Daemon lifecycle; `reload` drops cached orgs and auth state | |
 
 For agents, `--csv --limit 200` is the cheapest way to read rows. The limit,
@@ -137,8 +140,16 @@ directory). sfd sets that directory to mode `0700` and the socket to `0600`.
 sfd refuses a runtime directory that is a symbolic link, is not a directory, or is
 owned by another user (exit 3); remove it or set `SFD_RUNTIME_DIR` to a directory
 you own. See [docs/daemon.md](docs/daemon.md#runtime-directory).
-On Windows it listens on a named pipe (`\\.\pipe\sfd-<hash>`). The pipe name is not
-an access control. The log and pid files go in `%LOCALAPPDATA%\sfd\`.
+On Windows it listens on a random per-start named pipe (`\\.\pipe\sfd-<32-hex>`)
+and stores the active pipe name and a 256-bit local IPC secret in `sfd.pipe.json`
+inside `%LOCALAPPDATA%\sfd\` (restricted to the current user, `Administrators`
+and `SYSTEM` before any secret bytes are written). Client and daemon perform
+mutual HMAC-SHA256 authentication before any request or response is exchanged,
+blocking unauthorized access, read-only response disclosure, and pipe squatting.
+If an older unauthenticated daemon is running after an upgrade, `sfd` never
+sends user requests to it; the next command asks it to drain and starts an
+authenticated daemon (`sfd stop` also shuts down a legacy daemon). The log and
+pid files go in `%LOCALAPPDATA%\sfd\`.
 Access tokens stay in daemon memory and are never written to disk. The daemon
 log is `sfd.log` in the same directory; `sfd status` prints its path and any last-seen API usage per org. The log contains JSON lines, including request timings and status; request bodies and SOQL text are omitted. It rotates at 5 MiB to `sfd.log.1` (one previous log is kept). Early startup errors go to `sfd.boot.log`, which is truncated at each spawn.
 
@@ -270,10 +281,10 @@ cd "/path/to/another project"
 sfd agents install --agent codex --yes
 ```
 
-Setup uses `npx` from Node.js 22.20 or newer with npm and needs registry access
-on the first run unless the installer is cached. An authenticated org and a
-running daemon are unnecessary. See [agent setup](docs/agents-snippet.md#installing-project-guidance)
-for the installer version, artifacts and retry behavior.
+Setup copies the bundled skill directly without `npx` or network access. An
+authenticated org and a running daemon are unnecessary. See
+[agent setup](docs/agents-snippet.md#installing-project-guidance) for the target
+directories, artifacts and retry behavior.
 
 The agent reference includes metadata type discovery and member listing alongside
 query, record, impact, source and log operations. Print a compact command reference with
@@ -298,6 +309,8 @@ Plugins with an `sfd.cli` table expose direct commands, help, agent tips and
 strict `sf` hook rewrites, such as `sfd echo say --text hi`. Authors can run
 `sfd plugin init [root] [--ops <id,…>] [--write]` to draft a table from their
 operations and oclif manifest. Review its stderr notes before committing it.
+Run `sfd plugin check [root]` before committing to validate the plugin against
+the v0 contract.
 See [plugins](docs/plugins.md) and the [CLI contract](docs/plugin-api.md#cli-table).
 
 ## Environment
@@ -306,7 +319,7 @@ See [plugins](docs/plugins.md) and the [CLI contract](docs/plugin-api.md#cli-tab
 | --- | --- |
 | `SFD_TIMEOUT_SECONDS` | Positive request deadline in seconds, including connection time. Overrides defaults: 3 seconds for health/lifecycle requests; 120 seconds for other operations, extended to at least the deploy/retrieve/test `-w` wait plus 60 seconds (default waits: 33/33/60 minutes). Increase this for long queries or queued deploys. Timeout exits 3. |
 | `SFD_IDLE_MINUTES` | Idle timeout, default 60. |
-| `SFD_RUNTIME_DIR` | Socket, log and pid directory (on Windows, log and pid only; the pipe name is derived from it). |
+| `SFD_RUNTIME_DIR` | Socket, log and pid directory. On Windows it holds the log, pid and `sfd.pipe.json` files; the active pipe name is random per start, and only the legacy pipe name is derived from the directory. |
 | `SFD_MAX_REQUEST_BYTES` | Largest request line the daemon accepts, in bytes; default 8 MiB. Larger requests get `BadRequest`. Mainly for tests. |
 | `SFD_POLICY` | Safety policy file path, default `~/.config/sfd/policy.json`. See [Safety policy](docs/safety.md). |
 | `SFD_SF_ROOT` | `@salesforce/cli` install to load libraries from, instead of the `sf` on `PATH`. |

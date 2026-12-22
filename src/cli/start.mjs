@@ -12,12 +12,15 @@ export default {
   json: false,
   health: true,
   async run() {
-    const { call, isRunning, startDaemon } = await import("../client.mjs");
+    const { call, drainLegacyPipe, isRunning, startDaemon } = await import("../client.mjs");
     const { paths } = await import("../paths.mjs");
     if (await isRunning()) { print("sfd already running"); return 0; }
+    await drainLegacyPipe();
     startDaemon();
-    await call(this.op, {}, { health: this.health });
-    print(`sfd started (${paths().socket})`);
+    await call(this.op, {}, { health: this.health, migrateLegacy: false });
+    const p = paths();
+    const endpoint = p.pipeFile ? (await import("../pipe-auth.mjs")).readPipeEndpoint(p.pipeFile).pipe : p.socket;
+    print(`sfd started (${endpoint})`);
     return 0;
   }
 };

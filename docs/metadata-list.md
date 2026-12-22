@@ -30,7 +30,8 @@ sfd list-metadata -m Report --folder Public_Reports --details
 - The cache is in daemon memory. It is keyed by org alias, then by the
   connection's API version. A pending describe is stored, so simultaneous
   callers share one request. A failed describe is removed, so the next call
-  retries.
+  retries. Entries expire ten minutes after they are stored, and each call
+  drops that alias's expired entries before it reads the cache.
 - The cache is cleared for every org when the auth stamp changes or on
   `sfd reload`. It is cleared for the affected username's aliases when `withConn`
   sees a session error (`INVALID_SESSION_ID` or `INVALID_AUTH_HEADER`), whether

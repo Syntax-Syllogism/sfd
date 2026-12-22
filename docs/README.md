@@ -16,6 +16,7 @@ Installed CLI users can browse these guides with `sfd help -a` or print one with
 
 - [Query output](query.md): the row limit, the CSV layout, the output mode for each flag combination, the sf-compatible `--sf-json` envelope, and the truncation trailer.
 - [Source tracking, retrieve and deploy](source-tracking.md): `sfd retrieve`, `sfd tracking`, how `sfd deploy` keeps source tracking in step, the shared queue, and what a client disconnect stops.
+- [Background jobs](jobs.md): `--async` on deploy, test and plugin operations, `sfd job status|wait|cancel|list`, exit codes, cancellation, and what a daemon stop does to running jobs.
 - [Debug logs](debug-logs.md): `sfd logs`, `sfd logs get` and `sfd test --logs`, the TraceFlag setup they trigger, and the filtered output format.
 - [Metadata listing](metadata-list.md): `sfd list-metadata-types` and `sfd list-metadata`, folder-based types, output formats and the `--json` shape.
 - [Org list](org-list.md): which local orgs are listed, what `--status` checks, the `--json` allowlist and the no-token rule.

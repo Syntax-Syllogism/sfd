@@ -5,10 +5,9 @@ import { findProjectDir, resolveTargetOrg } from "../src/project.mjs";
 import { paths, RuntimeDirError } from "../src/paths.mjs";
 import { COMMON_FLAGS, SHARED_OPTIONS, commandHelp, commandUsage } from "../src/commands.mjs";
 import { commandPrefixes, matchBuiltin, subcommandError } from "../src/cli/index.mjs";
-import { print, renderPluginResult, responseError } from "../src/cli/util.mjs";
+import { print, responseError } from "../src/cli/util.mjs";
 import { UsageError } from "../src/usage-error.mjs";
-import { loadTable } from "../src/plugin/table-cache.mjs";
-import { matchCommand, parseCommand, pluginManual, formatPlugin } from "../src/plugin/cli-table.mjs";
+import { runDirectPlugin } from "../src/cli/plugin-direct.mjs";
 import { SF_JSON_COMMANDS, sfEnvelope, sfError } from "../src/sf-json.mjs";
 
 const USAGE = `sfd ${VERSION}: fast Salesforce CLI operations through a warm local daemon
@@ -28,26 +27,6 @@ Common options:
 Run 'sfd help <command|guide>' for full documentation.
 
 Exit codes: 0 success, 1 operation failed, 2 usage error, 3 daemon error, 4 approval required or policy denied.`;
-
-/** @param {string[]} argv */
-async function runDirectPlugin(argv) {
-  const command = matchCommand(argv, loadTable());
-  if (!command) return undefined;
-  const { values, options: operationOptions } = parseCommand(argv, command);
-  if (values.help) { print(pluginManual(command)); return 0; }
-  let targetOrg;
-  try { targetOrg = resolveTargetOrg(values["target-org"], process.cwd()); } catch {}
-  let lastProgress = 0;
-  const res = await call("plugin", { operation: command.operation, options: operationOptions, targetOrg,
-    apiVersion: values["api-version"], cwd: process.cwd(), confirm: values.confirm, mode: values.plan ? "plan" : "apply" }, { onEvent: (/** @type {any} */ event) => {
-    if (!values.quiet && event.event === "progress" && Date.now() - lastProgress >= 250) {
-      lastProgress = Date.now(); process.stderr.write(`progress: ${event.phase ?? ""} ${event.message ?? ""}\n`);
-    }
-  } });
-  if (res.status !== 0) return responseError(res, values);
-  const result = res.result;
-  return renderPluginResult(result, values, data => formatPlugin(data, command));
-}
 
 /**
  * @param {import("../src/types.js").CliCommand} entry

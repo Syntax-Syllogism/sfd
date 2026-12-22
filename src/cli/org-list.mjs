@@ -6,6 +6,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "org list",
   op: "orgList",
+  sf: { command: "org list", flags: [["all", "--all", false], ["skip-connection-status", "", false], ["json", "--json", false]] },
   options: {
     "sf-json": sharedOptions["sf-json"],
     all: sharedOptions.all,

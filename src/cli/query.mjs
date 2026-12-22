@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { DEFAULT_QUERY_LIMIT } from "./constants.mjs";
 import { toCsv } from "../format.mjs";
 import { queryLimit, readStdin } from "./util.mjs";
@@ -8,6 +9,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "query",
   op: "query",
+  sf: { command: "data query", flags: [SF_FLAG.org, SF_FLAG.json, SF_FLAG.tooling, ["q query", "", true], ["all-rows", "--all", false], SF_FLAG.format], required: "q" },
   options: {
     "sf-json": sharedOptions["sf-json"],
     tooling: sharedOptions.tooling,

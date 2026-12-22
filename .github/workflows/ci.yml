@@ -18,15 +18,15 @@ concurrency:
 
 jobs:
   choose-runner:
-    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@3c1bca650526784ca0c938acd132c75cc89bdeb5 # workflows/v2
+    uses: Syntax-Syllogism/workflows/.github/workflows/choose-runner.yml@95fcb341ef9abe06575cdb3f7c5838c1ca912bbb # workflows/v4
     secrets:
       RUNNER_CHECK_TOKEN: ${{ secrets.RUNNER_CHECK_TOKEN }}
 
   ci:
     name: CI Checks (${{ matrix.os }})
     needs: choose-runner
-    # Linux leg: shared choose-runner picks self-hosted or ubuntu-latest. A non-empty JSON array is truthy, so other OS legs fall through to matrix.os.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || matrix.os }}
+    # Route Linux and Windows legs to local runners when idle; fall back to hosted otherwise.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && fromJSON(needs.choose-runner.outputs.runs-on)) || (matrix.os == 'windows-latest' && fromJSON(needs.choose-runner.outputs.windows-runs-on)) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +34,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -56,15 +56,14 @@ jobs:
 
   sf-contract:
     name: Salesforce CLI library contract
-    if: github.event_name != 'push'
     needs: choose-runner
     runs-on: ${{ fromJSON(needs.choose-runner.outputs.runs-on) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Node
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm

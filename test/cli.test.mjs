@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { PROTOCOL } from "../src/version.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, cpSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, cpSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, COMMON_FLAGS, SHARED_OPTIONS, DEFAULT_QUERY_LIMIT } from "../src/commands.mjs";
+import { pluginRequestArgs } from "../src/cli/util.mjs";
 import { VERSION } from "../src/version.mjs";
 
 const bin = fileURLToPath(new URL("../bin/sfd.mjs", import.meta.url));
@@ -26,6 +27,25 @@ const env = {
   SF_TARGET_ORG: "stub-org"
 };
 const sfd = (args, input) => spawnSync(process.execPath, [bin, ...args], { env, input, encoding: "utf8" });
+const sfdAsync = (args) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [bin, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (d) => { stdout += d; });
+  child.stderr.on("data", (d) => { stderr += d; });
+  child.on("error", (error) => resolve({ status: null, stdout, stderr, error }));
+  child.on("close", (status) => resolve({ status, stdout, stderr, error: null }));
+});
+const waitFor = async (predicate, timeoutMs = 30_000) => {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return true;
+};
 
 test.after(() => sfd(["stop"]));
 
@@ -94,10 +114,24 @@ test("discover manual and short help list the supported flags in their usage", (
   assert.equal(alias.stdout, short.stdout);
 });
 
-test("command help is specific for every registered command", () => {
-  for (const entry of COMMANDS) {
+test("command help is specific for every registered command", async () => {
+  const commandResults = await Promise.all(COMMANDS.map(async (entry) => {
     const args = [...entry.name.split(" "), "--help"];
-    const result = sfd(args);
+    return { entry, result: await sfdAsync(args) };
+  }));
+  const noOrgNames = ["org list", "agents-snippet", "start", "stop", "status", "reload"];
+  const noOrgResults = await Promise.all(noOrgNames.map(async (name) => ({ name, result: await sfdAsync([...name.split(" "), "--help"]) })));
+  const noJsonNames = ["agents-snippet", "start", "stop", "reload"];
+  const noJsonResults = await Promise.all(noJsonNames.map(async (name) => ({ name, result: await sfdAsync([name, "--help"]) })));
+  const hasJsonNames = ["query", "org list", "status"];
+  const hasJsonResults = await Promise.all(hasJsonNames.map(async (name) => ({ name, result: await sfdAsync([...name.split(" "), "--help"]) })));
+  const [queryOrg, all, unknown] = await Promise.all([
+    sfdAsync(["query", "--help"]),
+    sfdAsync(["--help"]),
+    sfdAsync(["bogus", "--help"])
+  ]);
+
+  for (const { entry, result } of commandResults) {
     assert.equal(result.status, 0, `${entry.name}: ${result.stderr}`);
     assert.equal(result.stderr, "", entry.name);
     if (entry.name === "hook") {
@@ -109,27 +143,22 @@ test("command help is specific for every registered command", () => {
       assert.ok(result.stdout.includes(entry.summary.split("\n")[0]), entry.name);
     }
   }
-  for (const name of ["org list", "agents-snippet", "start", "stop", "status", "reload"]) {
-    const result = sfd([...name.split(" "), "--help"]);
+  for (const { name, result } of noOrgResults) {
     assert.doesNotMatch(result.stdout, /-o, --target-org/, name);
   }
-  for (const name of ["agents-snippet", "start", "stop", "reload"]) {
-    const result = sfd([name, "--help"]);
+  for (const { name, result } of noJsonResults) {
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stdout, /--json/, name);
     assert.match(result.stdout, /-h, --help/, name);
   }
-  for (const name of ["query", "org list", "status"]) {
-    const result = sfd([...name.split(" "), "--help"]);
+  for (const { name, result } of hasJsonResults) {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /--json/, name);
   }
-  assert.match(sfd(["query", "--help"]).stdout, /-o, --target-org/);
-  const all = sfd(["--help"]);
+  assert.match(queryOrg.stdout, /-o, --target-org/);
   assert.equal(all.status, 0);
   assert.match(all.stdout, /--version\s+Print the sfd version/);
   for (const { name } of COMMANDS) assert.ok(all.stdout.includes(name), name);
-  const unknown = sfd(["bogus", "--help"]);
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /Unknown command: bogus/);
   assert.match(unknown.stderr, /Run sfd --help/);
@@ -221,40 +250,64 @@ test("deploy splits comma-separated and repeated source directories before resol
 });
 
 
-test("retrieve and tracking pass selectors and filters and preserve exit codes in text and JSON", () => {
+test("retrieve and tracking pass selectors and filters and preserve exit codes in text and JSON", async () => {
   const project = join(runtime, "retrieve-project");
   mkdirSync(project);
   for (const name of ["one", "two"]) mkdirSync(join(project, name));
   writeFileSync(join(project, "sfdx-project.json"), "{}");
   writeFileSync(join(project, "package.xml"), "<Package/>");
-  const run = args => spawnSync(process.execPath, [bin, ...args], { cwd: project, env, encoding: "utf8" });
-  const paths = run(["retrieve", "-d", "one,two", "-w", "2", "--json"]);
+  const run = args => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { cwd: project, env });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status, stdout, stderr }));
+  });
+  // Warm up the daemon once, then run the independent CLI invocations concurrently
+  // so their process startups overlap while every command still exercises its real exit path.
+  const paths = await run(["retrieve", "-d", "one,two", "-w", "2", "--json"]);
   assert.equal(paths.status, 0, paths.stderr);
   assert.deepEqual(JSON.parse(paths.stdout).result.sourcePaths, ["one", "two"].map(name => join(project, name)));
   assert.equal(JSON.parse(paths.stdout).result.waitMinutes, 2);
   const manifest = run(["retrieve", "-x", "package.xml", "--json"]);
-  assert.equal(manifest.status, 0, manifest.stderr);
-  assert.equal(JSON.parse(manifest.stdout).result.manifest, join(project, "package.xml"));
   const metadata = run(["retrieve", "-m", "ApexClass:Foo,ApexClass:Bar", "--json"]);
-  assert.deepEqual(JSON.parse(metadata.stdout).result.metadata, ["ApexClass:Foo", "ApexClass:Bar"]);
-  assert.equal(run(["retrieve"]).status, 0);
-  for (const json of [[], ["--json"]]) {
-    const conflict = run(["retrieve", "-o", "conflict", ...json]);
+  const bare = run(["retrieve"]);
+  const cases = [[], ["--json"]].map(json => ({
+    json,
+    conflict: run(["retrieve", "-o", "conflict", ...json]),
+    ignored: run(["retrieve", "-o", "conflict", "--ignore-conflicts", ...json]),
+    untracked: ["retrieve", "tracking"].map(cmd => run([cmd, "-o", "untracked", ...json]))
+  }));
+  const noChanges = run(["tracking"]);
+  const filters = run(["tracking", "--remote", "--conflicts", "--json"]);
+  const invalidArgs = [["retrieve", "-d", "missing"], ["retrieve", "-x", "missing"], ["retrieve", "-d", "one", "-m", "ApexClass"],
+    ["retrieve", "-x", "package.xml", "-m", "ApexClass"], ["retrieve", "-w", "0"], ["tracking", "--local", "--remote"]];
+  const invalid = invalidArgs.map(args => run(args));
+  const [manifestResult, metadataResult, bareResult] = await Promise.all([manifest, metadata, bare]);
+  assert.equal(manifestResult.status, 0, manifestResult.stderr);
+  assert.equal(JSON.parse(manifestResult.stdout).result.manifest, join(project, "package.xml"));
+  assert.equal(metadataResult.status, 0, metadataResult.stderr);
+  assert.deepEqual(JSON.parse(metadataResult.stdout).result.metadata, ["ApexClass:Foo", "ApexClass:Bar"]);
+  assert.equal(bareResult.status, 0);
+  for (const { json, conflict: pendingConflict, ignored: pendingIgnored, untracked: pendingUntracked } of cases) {
+    const conflict = await pendingConflict;
     assert.equal(conflict.status, 1, conflict.stderr);
     assert.match(conflict.stdout, json.length ? /"success": false/ : /CONFLICTS/);
-    assert.equal(run(["retrieve", "-o", "conflict", "--ignore-conflicts", ...json]).status, 0);
-    for (const cmd of ["retrieve", "tracking"]) {
-      const untracked = run([cmd, "-o", "untracked", ...json]);
+    assert.equal((await pendingIgnored).status, 0);
+    for (const untracked of await Promise.all(pendingUntracked)) {
       assert.equal(untracked.status, 2, untracked.stderr);
       assert.match(json.length ? untracked.stdout : untracked.stderr, /source tracking/);
     }
   }
-  assert.equal(run(["tracking"]).stdout, "No changes.\n");
-  const filters = run(["tracking", "--remote", "--conflicts", "--json"]);
-  assert.equal(filters.status, 0, filters.stderr);
-  for (const args of [["retrieve", "-d", "missing"], ["retrieve", "-x", "missing"], ["retrieve", "-d", "one", "-m", "ApexClass"],
-    ["retrieve", "-x", "package.xml", "-m", "ApexClass"], ["retrieve", "-w", "0"], ["tracking", "--local", "--remote"]]) {
-    assert.equal(run(args).status, 2, args.join(" "));
+  assert.equal((await noChanges).stdout, "No changes.\n");
+  const filtersResult = await filters;
+  assert.equal(filtersResult.status, 0, filtersResult.stderr);
+  const invalidResults = await Promise.all(invalid);
+  for (const [index, { status }] of invalidResults.entries()) {
+    assert.equal(status, 2, invalidArgs[index].join(" "));
   }
 });
 
@@ -419,20 +472,240 @@ test('--sf-json prints envelopes without stderr and validates combinations', () 
 test('--sf-json daemon failure remains JSON with exit 3', async () => {
   const { createServer } = await import('node:net');
   const { spawn } = await import('node:child_process');
+  const { paths } = await import('../src/paths.mjs');
+  const {
+    PIPE_AUTH_VERSION,
+    formatServerHello,
+    generateNonce,
+    generatePipeSecret,
+    parseClientHello,
+    randomPipeName,
+    verifyClientProof,
+    writePipeEndpoint
+  } = await import('../src/pipe-auth.mjs');
   const dir = join(runtime, 'bad-response');
   mkdirSync(dir);
-  const server = createServer(socket => socket.once('data', () => socket.end('invalid JSON')));
-  await new Promise(resolve => server.listen(socketPath(dir), resolve));
+  const testEnv = { ...env, SFD_RUNTIME_DIR: dir };
+  const p = paths(testEnv);
+  const secret = p.pipeFile ? generatePipeSecret() : undefined;
+  const target = p.pipeFile ? randomPipeName() : p.socket;
+  const server = createServer(socket => {
+    if (!secret) {
+      socket.once('data', () => socket.end('invalid JSON'));
+      return;
+    }
+    socket.setEncoding('utf8');
+    let buf = '';
+    let phase = 'hello';
+    let clientNonce;
+    let serverNonce;
+    const onData = chunk => {
+      buf += chunk;
+      while (phase !== 'done') {
+        const nl = buf.indexOf('\n');
+        if (nl < 0) return;
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (phase === 'hello') {
+          clientNonce = parseClientHello(line);
+          serverNonce = generateNonce();
+          socket.write(formatServerHello(secret, clientNonce, serverNonce));
+          phase = 'proof';
+        } else if (phase === 'proof') {
+          assert.ok(verifyClientProof(line, secret, clientNonce, serverNonce));
+          phase = 'request';
+        } else {
+          phase = 'done';
+          socket.off('data', onData);
+          socket.end('invalid JSON');
+        }
+      }
+    };
+    socket.on('data', onData);
+  });
+  await new Promise(resolve => server.listen(target, resolve));
+  if (p.pipeFile && secret) writePipeEndpoint(p.pipeFile, { v: PIPE_AUTH_VERSION, pipe: target, secret });
   try {
-    const child = spawn(process.execPath, [bin, 'query', 'q', '--sf-json'], { env: { ...env, SFD_RUNTIME_DIR: dir } });
+    const child = spawn(process.execPath, [bin, 'query', 'q', '--sf-json'], { env: testEnv });
     let stdout = '', stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
     const status = await new Promise(resolve => child.on('close', resolve));
     assert.equal(status, 3, stderr);
-    assert.equal(JSON.parse(stdout).exitCode, 3);
+    const envelope = JSON.parse(stdout);
+    assert.equal(envelope.exitCode, 3);
+    assert.match(envelope.message, /Bad response from sfd/);
     assert.equal(stderr, '');
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('--sf-json failed server proof remains JSON with exit 3', { skip: process.platform !== 'win32' }, async () => {
+  const { createServer } = await import('node:net');
+  const { spawn } = await import('node:child_process');
+  const { paths } = await import('../src/paths.mjs');
+  const { PIPE_AUTH_VERSION, generatePipeSecret, randomPipeName, writePipeEndpoint } = await import('../src/pipe-auth.mjs');
+  const dir = join(runtime, 'bad-proof');
+  mkdirSync(dir);
+  const testEnv = { ...env, SFD_RUNTIME_DIR: dir };
+  const p = paths(testEnv);
+  const target = randomPipeName();
+  const server = createServer(socket => socket.once('data', () => socket.end('invalid JSON')));
+  await new Promise(resolve => server.listen(target, resolve));
+  writePipeEndpoint(p.pipeFile, { v: PIPE_AUTH_VERSION, pipe: target, secret: generatePipeSecret() });
+  try {
+    const child = spawn(process.execPath, [bin, 'query', 'q', '--sf-json'], { env: testEnv });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const status = await new Promise(resolve => child.on('close', resolve));
+    assert.equal(status, 3, stderr);
+    const envelope = JSON.parse(stdout);
+    assert.equal(envelope.exitCode, 3);
+    assert.match(envelope.message, /authentication failed/i);
+    assert.equal(stderr, '');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('start, status and daemon log report the active endpoint', async t => {
+  const { paths } = await import('../src/paths.mjs');
+  const { readPipeEndpoint } = await import('../src/pipe-auth.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'sfd-active-endpoint-'));
+  const local = { ...env, SFD_RUNTIME_DIR: dir };
+  const runLocal = args => spawnSync(process.execPath, [bin, ...args], { env: local, encoding: 'utf8' });
+  t.after(() => {
+    runLocal(['stop']);
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const started = runLocal(['start']);
+  assert.equal(started.status, 0, started.stderr);
+  const p = paths(local);
+  const expected = p.pipeFile ? readPipeEndpoint(p.pipeFile).pipe : p.socket;
+  assert.equal(started.stdout.trim(), `sfd started (${expected})`);
+  const status = runLocal(['status', '--json']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).socket, expected);
+  const logText = readFileSync(p.log, 'utf8');
+  const logRecords = logText.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.ok(logRecords.some(r => typeof r.msg === 'string' && r.msg.includes(`listening on ${expected}`)), logText);
+  if (p.legacySocket) {
+    assert.match(expected, /^\\\\\.\\pipe\\sfd-[0-9a-f]{32}$/);
+    assert.notEqual(expected, p.legacySocket);
+    assert.ok(!started.stdout.includes(p.legacySocket));
+    assert.ok(!logRecords.some(r => typeof r.msg === 'string' && r.msg.includes(`listening on ${p.legacySocket}`)));
+  }
+});
+
+test('simultaneous independent daemon starts elect a single daemon', async t => {
+  const daemonEntry = fileURLToPath(new URL('../src/daemon.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'sfd-race-start-'));
+  const local = { ...env, SFD_RUNTIME_DIR: dir };
+  const d1 = spawn(process.execPath, [daemonEntry], { env: local, stdio: 'ignore' });
+  const d2 = spawn(process.execPath, [daemonEntry], { env: local, stdio: 'ignore' });
+  t.after(() => {
+    d1.kill('SIGKILL');
+    d2.kill('SIGKILL');
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const exited = [];
+  const waitExit = child => new Promise(resolve => child.once('exit', code => { exited.push({ pid: child.pid, code }); resolve(); }));
+  const p1 = waitExit(d1);
+  const p2 = waitExit(d2);
+  // One of the two must exit cleanly as AlreadyRunning.
+  await Promise.race([p1, p2]);
+  assert.equal(exited.length, 1);
+  assert.equal(exited[0].code, 0);
+  const winnerPid = exited[0].pid === d1.pid ? d2.pid : d1.pid;
+  const pidFile = join(dir, 'sfd.pid');
+  assert.ok(await waitFor(() => existsSync(pidFile)), 'daemon pid file did not appear');
+  assert.equal(Number(readFileSync(pidFile, 'utf8')), winnerPid);
+  assert.equal(existsSync(join(dir, 'sfd.lock')), false);
+  const status = spawnSync(process.execPath, [bin, 'status', '--json'], { env: local, encoding: 'utf8' });
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).pid, winnerPid);
+  assert.equal(spawnSync(process.execPath, [bin, 'stop'], { env: local, encoding: 'utf8' }).status, 0);
+  await Promise.all([p1, p2]);
+  const logText = readFileSync(join(dir, 'sfd.log'), 'utf8');
+  assert.match(logText, /another sfd daemon is already running; exiting/);
+});
+
+test('concurrent independent processes recover a stale lock atomically', async t => {
+  const { readPipeEndpoint } = await import('../src/pipe-auth.mjs');
+  const { send } = await import('../src/client.mjs');
+  const serverUrl = new URL('../src/server.mjs', import.meta.url).href;
+  const pathsUrl = new URL('../src/paths.mjs', import.meta.url).href;
+  const workerCode = `
+    import { join } from 'node:path';
+    import { startServer, AlreadyRunning } from ${JSON.stringify(serverUrl)};
+    import { socketPath } from ${JSON.stringify(pathsUrl)};
+    const dir = process.env.SFD_LOCK_TEST_DIR;
+    const pipeFile = join(dir, 'sfd.pipe.json');
+    const sock = process.platform === 'win32' ? socketPath(dir) : join(dir, \`s-\${process.pid}.sock\`);
+    try {
+      const srv = await startServer({ socket: sock, pipeFile, version: '1', handlers: { ping: async () => process.pid } });
+      process.stdout.write(JSON.stringify({ status: 'won', pid: process.pid, socket: srv.socket }) + '\\n');
+      process.stdin.resume();
+      process.stdin.once('end', () => { srv.drain('test'); process.exit(0); });
+    } catch (e) {
+      if (e instanceof AlreadyRunning) {
+        process.stdout.write(JSON.stringify({ status: 'already-running', pid: process.pid }) + '\\n');
+        process.exit(0);
+      }
+      process.stderr.write(String(e?.stack ?? e) + '\\n');
+      process.exit(1);
+    }
+  `;
+
+  for (let round = 0; round < 3; round++) {
+    const dir = mkdtempSync(join(tmpdir(), `sfd-stale-race-${round}-`));
+    // Seed a dead-PID lock file before launching four independent processes together.
+    writeFileSync(join(dir, 'sfd.lock'), JSON.stringify({ pid: 999999999, token: `dead-${round}`, startedAt: Date.now() - 60_000 }));
+    const procs = Array.from({ length: 4 }, () => spawn(process.execPath, ['--input-type=module', '-e', workerCode], {
+      env: { ...process.env, SFD_LOCK_TEST_DIR: dir },
+      stdio: ['pipe', 'pipe', 'pipe']
+    }));
+    const results = [];
+    const waits = procs.map(child => new Promise(resolve => {
+      let stdout = '', stderr = '', recorded = false;
+      child.stdout.on('data', chunk => {
+        stdout += chunk;
+        const nl = stdout.indexOf('\n');
+        if (!recorded && nl >= 0) {
+          recorded = true;
+          results.push({ child, msg: JSON.parse(stdout.slice(0, nl)), stderr });
+          resolve();
+        }
+      });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.once('exit', code => {
+        if (!recorded) {
+          recorded = true;
+          results.push({ child, code, stdout, stderr });
+          resolve();
+        }
+      });
+    }));
+    try {
+      await Promise.all(waits);
+      const winners = results.filter(r => r.msg?.status === 'won');
+      const losers = results.filter(r => r.msg?.status === 'already-running');
+      assert.equal(winners.length, 1, JSON.stringify(results.map(r => ({ msg: r.msg, code: r.code, stderr: r.stderr }))));
+      assert.equal(losers.length, 3, JSON.stringify(results.map(r => ({ msg: r.msg, code: r.code, stderr: r.stderr }))));
+      assert.deepEqual(readdirSync(dir).filter(f => f.startsWith('sfd.lock')), []);
+      const ep = readPipeEndpoint(join(dir, 'sfd.pipe.json'), { allowUnix: process.platform !== 'win32', checkAcl: false });
+      assert.equal(ep.pipe, winners[0].msg.socket);
+      const res = await send(ep.pipe, { op: 'ping', v: '1' }, 2_000, undefined, { secret: ep.secret });
+      assert.deepEqual(res, { status: 0, result: winners[0].msg.pid });
+    } finally {
+      for (const p of procs) {
+        try { p.stdin.end(); } catch {}
+      }
+      await Promise.all(procs.map(p => p.exitCode !== null ? Promise.resolve() : new Promise(r => {
+        const timer = setTimeout(() => { p.kill('SIGKILL'); r(); }, 2_000);
+        p.once('exit', () => { clearTimeout(timer); r(); });
+      })));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
 
 
@@ -456,26 +729,61 @@ test("synchronous flags and selectors reach the daemon and preserve test exit co
 });
 
 
-test("plugin CLI runs operations, previews and applies plans, reads files and stdin", () => {
-  const first = sfd(["op", "echo.say", "--options-json", '{"text":"hi"}', "--json"]);
+test("plugin CLI runs operations, previews and applies plans, reads files and stdin", async () => {
+  const run = (args, input) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { env });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status, stdout, stderr }));
+    child.stdin.end(input ?? "");
+  });
+  // Warm up the daemon once, then overlap the independent CLI invocations so their
+  // process startups run concurrently while every command still exercises its real path.
+  const first = await run(["op", "echo.say", "--options-json", '{"text":"hi"}', "--json"]);
   assert.equal(first.status, 0, first.stderr);
   const envelope = JSON.parse(first.stdout); assert.equal(envelope.ok, true); assert.equal(envelope.data.text, "hi");
-  assert.equal(JSON.parse(sfd(["op", "echo.say", "--json"]).stdout).data.pid, envelope.data.pid);
   const file = join(runtime, "options.json"); writeFileSync(file, '{"text":"file"}');
-  assert.equal(JSON.parse(sfd(["op", "echo.say", "--options-json", `@${file}`]).stdout).text, "file");
-  assert.equal(JSON.parse(sfd(["op", "echo.say", "--options-json", "-"], '{"text":"stdin"}').stdout).text, "stdin");
-  assert.equal(JSON.parse(sfd(["op", "echo.write", "--plan"]).stdout).summary, "echo write");
-  assert.equal(JSON.parse(sfd(["op", "echo.say"]).stdout).applied, 0);
-  assert.equal(JSON.parse(sfd(["op", "echo.write"]).stdout).applied, 1);
-  assert.equal(sfd(["op", "echo.overreach"]).status, 1);
-  assert.equal(sfd(["op", "echo.say", "--plan"]).status, 2);
-  assert.equal(sfd(["op", "echo.say", "--options-json", "bad"]).status, 2);
-  const unknown = sfd(["op", "echo.sa"]); assert.equal(unknown.status, 1); assert.match(unknown.stderr, /echo.say/);
-  const list = sfd(["plugin", "list", "--json"]); assert.equal(list.status, 0, list.stderr);
+  const samePid = run(["op", "echo.say", "--json"]);
+  const fromFile = run(["op", "echo.say", "--options-json", `@${file}`]);
+  const fromStdin = run(["op", "echo.say", "--options-json", "-"], '{"text":"stdin"}');
+  const writePlan = run(["op", "echo.write", "--plan"]);
+  const readBeforeApply = run(["op", "echo.say"]);
+  // The apply must observe the read's applied=0 before incrementing the plugin counter.
+  const writeApply = readBeforeApply.then(() => run(["op", "echo.write"]));
+  const overreach = run(["op", "echo.overreach"]);
+  const invalidPlan = run(["op", "echo.say", "--plan"]);
+  const invalidOptions = run(["op", "echo.say", "--options-json", "bad"]);
+  const invalidFlag = run(["op", "echo.say", "--csv"]);
+  const unknownResult = run(["op", "echo.sa"]);
+  const listResult = run(["plugin", "list", "--json"]);
+  const progress = run(["op", "echo.slow"]);
+  const quiet = run(["op", "echo.slow", "--quiet"]);
+  const whoami = run(["op", "echo.whoami", "-o", "alias"]);
+  const [pidResult, fileResult, stdinResult, planResult, beforeApplyResult, appliedResult, overreachResult,
+    invalidPlanResult, invalidOptionsResult, invalidFlagResult, unknown, list, slow, quietSlow, whoamiResult] = await Promise.all([
+    samePid, fromFile, fromStdin, writePlan, readBeforeApply, writeApply, overreach, invalidPlan, invalidOptions,
+    invalidFlag, unknownResult, listResult, progress, quiet, whoami
+  ]);
+  assert.equal(JSON.parse(pidResult.stdout).data.pid, envelope.data.pid);
+  assert.equal(JSON.parse(fileResult.stdout).text, "file");
+  assert.equal(JSON.parse(stdinResult.stdout).text, "stdin");
+  assert.equal(JSON.parse(planResult.stdout).summary, "echo write");
+  assert.equal(JSON.parse(beforeApplyResult.stdout).applied, 0);
+  assert.equal(JSON.parse(appliedResult.stdout).applied, 1);
+  assert.equal(overreachResult.status, 1);
+  assert.equal(invalidPlanResult.status, 2);
+  assert.equal(invalidOptionsResult.status, 2);
+  assert.equal(invalidFlagResult.status, 2); assert.match(invalidFlagResult.stderr, /does not accept --csv/);
+  assert.equal(unknown.status, 1); assert.match(unknown.stderr, /echo.say/);
+  assert.equal(list.status, 0, list.stderr);
   assert.ok(JSON.parse(list.stdout).some(p => p.name === "sfd-plugin-echo" && p.rss > 0));
-  assert.match(sfd(["op", "echo.slow"]).stderr, /progress: wait/);
-  assert.equal(sfd(["op", "echo.slow", "--quiet"]).stderr, "");
-  assert.equal(JSON.parse(sfd(["op", "echo.whoami", "-o", "alias"]).stdout).username, "alias@example.com");
+  assert.match(slow.stderr, /progress: wait/);
+  assert.equal(quietSlow.stderr, "");
+  assert.equal(JSON.parse(whoamiResult.stdout).username, "alias@example.com");
 });
 
 
@@ -559,6 +867,73 @@ test("direct plugin commands keep exit 4, the confirm hint and single-use --conf
   assert.equal(sfd([...args, "--confirm", hash]).status, 4);
 });
 
+test("direct plugin commands share request args and progress format with sfd op", t => {
+  assert.deepEqual(
+    pluginRequestArgs({ operation: "echo.write", options: { n: 1 }, targetOrg: "dev", cwd: "/proj", confirm: "abc", plan: true }),
+    { operation: "echo.write", options: { n: 1 }, targetOrg: "dev", cwd: "/proj", confirm: "abc", mode: "plan" }
+  );
+  assert.deepEqual(
+    pluginRequestArgs({ operation: "echo.write", options: {}, targetOrg: undefined, apiVersion: "67.0", cwd: "/proj", confirm: undefined, plan: false }),
+    { operation: "echo.write", options: {}, targetOrg: undefined, apiVersion: "67.0", cwd: "/proj", confirm: undefined, mode: "apply" }
+  );
+  const root = mkdtempSync(join(tmpdir(), "sfd-echo-progress-"));
+  const projectDir = mkdtempSync(join(tmpdir(), "sfd-cli-project-"));
+  cpSync(env.SFD_PLUGIN_PATHS, root, { recursive: true });
+  const table = JSON.parse(readFileSync(join(root, "cli.json"), "utf8"));
+  table.commands.push(
+    { operation: "echo.slow", name: ["echo", "slow"], summary: "Echo slow", flags: [], formatter: "json" },
+    { operation: "echo.write", name: ["echo", "write"], summary: "Echo write", flags: [{ name: "n", type: "integer", option: "n" }], formatter: "json" }
+  );
+  writeFileSync(join(root, "cli.json"), JSON.stringify(table));
+  const local = { ...env, SFD_RUNTIME_DIR: mkdtempSync(join(tmpdir(), "sfd-cli-progress-")), SFD_PLUGIN_PATHS: root };
+  const sfd = args => spawnSync(process.execPath, [bin, ...args], { env: local, cwd: projectDir, encoding: "utf8" });
+  t.after(() => {
+    sfd(["stop"]);
+    rmSync(root, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+    rmSync(local.SFD_RUNTIME_DIR, { recursive: true, force: true });
+  });
+  const opRun = sfd(["op", "echo.slow"]);
+  const directRun = sfd(["echo", "slow"]);
+  assert.equal(opRun.status, 0, opRun.stderr);
+  assert.equal(directRun.status, 0, directRun.stderr);
+  assert.match(opRun.stderr, /^progress: wait 0\/1 /m);
+  assert.equal(directRun.stderr, opRun.stderr);
+  const quietRun = sfd(["echo", "slow", "--quiet"]);
+  assert.equal(quietRun.status, 0, quietRun.stderr);
+  assert.equal(quietRun.stderr, "");
+
+  // Equivalent write inputs through both CLI entry points produce the same plan
+  // hash, accept cross-form --confirm, and enforce single-use across forms.
+  const pairFor = n => [
+    ["op", "echo.write", "-o", "policy-prod", "--options-json", JSON.stringify({ n })],
+    ["echo", "write", "-o", "policy-prod", "--n", String(n)]
+  ];
+  const [op7, direct7] = pairFor(7);
+  const opPlan7 = sfd([...op7, "--plan", "--json"]);
+  const directPlan7 = sfd([...direct7, "--plan", "--json"]);
+  assert.equal(opPlan7.status, 0, opPlan7.stderr);
+  assert.equal(directPlan7.status, 0, directPlan7.stderr);
+  const hash7 = JSON.parse(opPlan7.stdout).policy.hash;
+  assert.match(hash7, /^[a-f0-9]{12}$/);
+  assert.equal(JSON.parse(directPlan7.stdout).policy.hash, hash7);
+  const confirmDirect7 = sfd([...direct7, "--confirm", hash7]);
+  assert.equal(confirmDirect7.status, 0, confirmDirect7.stderr);
+  assert.equal(sfd([...op7, "--confirm", hash7]).status, 4);
+
+  const [op8, direct8] = pairFor(8);
+  const directPlan8 = sfd([...direct8, "--plan", "--json"]);
+  const opPlan8 = sfd([...op8, "--plan", "--json"]);
+  assert.equal(directPlan8.status, 0, directPlan8.stderr);
+  assert.equal(opPlan8.status, 0, opPlan8.stderr);
+  const hash8 = JSON.parse(directPlan8.stdout).policy.hash;
+  assert.notEqual(hash8, hash7);
+  assert.equal(JSON.parse(opPlan8.stdout).policy.hash, hash8);
+  const confirmOp8 = sfd([...op8, "--confirm", hash8]);
+  assert.equal(confirmOp8.status, 0, confirmOp8.stderr);
+  assert.equal(sfd([...direct8, "--confirm", hash8]).status, 4);
+});
+
 test("plugin CLI --plan issues a hash and --confirm applies through the host gate", () => {
   const args = ["op", "echo.write", "-o", "policy-prod", "--options-json", '{"n":7}'];
   assert.equal(sfd(args).status, 4);
@@ -613,7 +988,7 @@ test("SIGTERM drains an active operation and removes runtime files", { skip: pro
   t.after(() => { daemon.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); });
   const pid = join(dir, "sfd.pid");
   const socket = socketPath(dir);
-  for (let i = 0; i < 200 && !existsSync(pid); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(await waitFor(() => existsSync(pid)), "daemon pid file did not appear");
   assert.equal(Number(readFileSync(pid, "utf8")), daemon.pid);
   const result = await new Promise((resolve, reject) => {
     const conn = net.connect(socket, () => conn.write(JSON.stringify({ op: "slow", v: PROTOCOL }) + "\n"));
@@ -637,14 +1012,13 @@ test("a second signal forces exit during drain", { skip: process.platform === "w
   t.after(() => { daemon.kill("SIGKILL"); rmSync(dir, { recursive: true, force: true }); });
   const exited = new Promise(resolve => daemon.once("exit", (code, signal) => resolve({ code, signal })));
   const pid = join(dir, "sfd.pid");
-  for (let i = 0; i < 200 && !existsSync(pid); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(existsSync(pid));
+  assert.ok(await waitFor(() => existsSync(pid)), "daemon pid file did not appear");
   const conn = net.connect(socketPath(dir), () => conn.write(JSON.stringify({ op: "slow", v: PROTOCOL }) + "\n"));
   conn.on("error", () => {});
   await new Promise(resolve => conn.once("data", resolve));
   process.kill(daemon.pid, "SIGTERM");
   const logFile = join(dir, "sfd.log");
-  for (let i = 0; i < 200 && !(existsSync(logFile) && readFileSync(logFile, "utf8").includes("SIGTERM: draining")); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(await waitFor(() => existsSync(logFile) && readFileSync(logFile, "utf8").includes("SIGTERM: draining")), "SIGTERM: draining was not logged");
   assert.match(readFileSync(logFile, "utf8"), /SIGTERM: draining/);
   process.kill(daemon.pid, "SIGINT");
   assert.deepEqual(await exited, { code: 1, signal: null });
@@ -658,20 +1032,13 @@ test("runtime process errors are logged and the daemon continues serving", async
   const logFile = join(dir, "sfd.log");
   const logs = () => existsSync(logFile) ? readFileSync(logFile, "utf8") : "";
   const pid = join(dir, "sfd.pid");
-  for (let i = 0; i < 200 && !existsSync(pid); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.ok(existsSync(pid), logs());
-  const send = req => new Promise((resolve, reject) => {
-    const conn = net.connect(socketPath(dir), () => conn.write(JSON.stringify({ ...req, v: PROTOCOL }) + "\n"));
-    let data = "";
-    conn.on("data", chunk => { data += chunk; });
-    conn.on("end", () => resolve(JSON.parse(data)));
-    conn.on("error", reject);
-  });
+  assert.ok(await waitFor(() => existsSync(pid)), logs());
+  const { call } = await import("../src/client.mjs");
+  const testEnv = { ...env, SFD_RUNTIME_DIR: dir };
   for (const [kind, message] of [["rejection", "test rejection"], ["exception", "test exception"]]) {
-    assert.equal((await send({ op: "triggerError", kind })).result, "scheduled");
-    for (let i = 0; i < 200 && !logs().includes(message); i++) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.ok(logs().includes(message), logs());
-    assert.deepEqual((await send({ op: "ping" })).result, { pong: true });
+    assert.equal((await call("triggerError", { kind }, { env: testEnv, autoStart: false })).result, "scheduled");
+    assert.ok(await waitFor(() => logs().includes(message)), logs());
+    assert.deepEqual((await call("ping", {}, { env: testEnv, autoStart: false })).result, { pong: true });
   }
 });
 

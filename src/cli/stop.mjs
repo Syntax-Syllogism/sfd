@@ -12,8 +12,12 @@ export default {
   json: false,
   health: true,
   async run() {
-    const { call, isRunning } = await import("../client.mjs");
-    if (!(await isRunning())) { print("sfd not running"); return 0; }
+    const { call, isRunning, stopLegacyPipe } = await import("../client.mjs");
+    if (!(await isRunning())) {
+      if (await stopLegacyPipe()) { print("sfd stopping"); return 0; }
+      print("sfd not running");
+      return 0;
+    }
     await call(this.op, {}, { autoStart: false, health: this.health });
     print("sfd stopping");
     return 0;

@@ -5,6 +5,7 @@ export interface Request {
   org?: string;
   confirm?: string;
   raw?: boolean;
+  async?: boolean;
   [key: string]: unknown;
 }
 
@@ -139,6 +140,10 @@ export interface LogsArgs extends Request { op: "logs"; count?: number; user?: s
 export interface LogGetArgs extends Request { op: "logGet"; id: string; noTrace?: boolean; }
 export interface ListMetadataTypesArgs extends Request { op: "listMetadataTypes"; }
 export interface ListMetadataArgs extends Request { op: "listMetadata"; types?: string[]; folder?: string; }
+export interface JobStatusArgs extends Request { op: "jobStatus"; id: string; }
+export interface JobWaitArgs extends Request { op: "jobWait"; id: string; timeoutMinutes?: number; }
+export interface JobCancelArgs extends Request { op: "jobCancel"; id: string; }
+export interface JobListArgs extends Request { op: "jobList"; }
 
 /** The current user, as the TraceFlag setup needs it. */
 export interface TraceUser { id: string; username: string; }
@@ -181,7 +186,7 @@ export interface OrgSession {
   /** The last safety type resolved for a username or alias, if any. */
   cachedType(key: string): string | undefined;
   apiUsage(): Record<string, { used: number; limit: number }>;
-  sizes(): { orgs: number; traces: number; typeCache: number; safetyTypes: number };
+  sizes(): { orgs: number; traces: number; typeCache: number; safetyTypes: number; sobjectCache: number; globalCache: number; impactCache: number };
 }
 
 export type Effect = "read" | "local-write" | "org-write" | "destructive";
@@ -203,6 +208,12 @@ export interface OpContext {
   org?: SfOrg;
   signal?: AbortSignal;
   emit?(event: unknown): void;
+  /** Registers a cancel hook invoked only on explicit job cancellation (not client disconnect). */
+  onCancel?(hook: () => Promise<void> | void): void;
+  /** Returns true only when explicit job cancellation (not client disconnect or shutdown) was requested. */
+  isCancelRequested?(): boolean;
+  /** Daemon job store for job management operations. */
+  jobs?: ReturnType<typeof import("./jobs.mjs").createJobStore>;
   /** The request-scoped warning logger, or the daemon log. */
   warn(message: string): void;
   home: string;

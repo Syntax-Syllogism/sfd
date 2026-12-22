@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { formatDeploy } from "../format.mjs";
@@ -9,16 +10,18 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "deploy",
   op: "deploy",
+  sf: { command: "project deploy start", flags: [SF_FLAG.org, SF_FLAG.json, SF_FLAG.wait, SF_FLAG.level, SF_FLAG.tests, ["d source-dir", "-d", true, true], ["m metadata", "-m", true, true], ["dry-run", "--check-only", false]] },
   options: {
     "source-dir": sharedOptions["source-dir"],
     metadata: sharedOptions.metadata,
     "check-only": { type: "boolean" },
     "test-level": sharedOptions["test-level"],
     tests: sharedOptions.tests,
-    wait: sharedOptions.wait
+    wait: sharedOptions.wait,
+    async: { type: "boolean" }
   },
   args: "",
-  summary: "Deploy source. -d <path> (repeatable), -m <Type[:Name]> (repeatable),\n--check-only, -l <test level>, -t <test> (repeatable), -w <minutes>",
+  summary: "Deploy source. -d <path> (repeatable), -m <Type[:Name]> (repeatable),\n--check-only, -l <test level>, -t <test> (repeatable), -w <minutes>, --async",
   agentTip: "-d <path> | -m <Type:Name>: deploy source",
   docs: [{ file: "source-tracking.md" }],
   agentGroup: "source",
@@ -32,9 +35,10 @@ export default {
     if (!sourcePaths?.length && !metadata?.length) throw new UsageError("deploy needs -d <path> or -m <Type[:Name]>.");
     return {
       org: org(), projectDir: dir, sourcePaths, metadata, checkOnly: values["check-only"],
-      testLevel: values["test-level"], tests: split(values.tests), waitMinutes: wait(values)
+      testLevel: values["test-level"], tests: split(values.tests), waitMinutes: wait(values),
+      ...(values.async ? { async: true } : {})
     };
   },
-  render: (result, _ctx, request) => formatDeploy(result, request.org),
-  okStatus: result => result.success ? 0 : 1
+  render: (result, _ctx, request) => result.jobId ? `started job ${result.jobId}` : formatDeploy(result, request.org),
+  okStatus: result => result.jobId || result.success ? 0 : 1
 };

@@ -35,7 +35,7 @@ export default {
     const source = fileURLToPath(new URL("../../skills/sfd/", import.meta.url));
 
     prepareSnippet(target, file, block, true);
-    try { await installSkill(root, source, agents[0], values.yes === true); }
+    try { await installSkill(root, source, agents[0]); }
     catch (e) {
       const ErrorType = e instanceof UsageError ? UsageError : Error;
       throw new ErrorType(`${e.message} sfd did not write ${target}.`);

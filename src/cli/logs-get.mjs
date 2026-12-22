@@ -1,4 +1,5 @@
 import { sharedOptions } from "./shared-options.mjs";
+import { SF_FLAG } from "./sf-rewrite.mjs";
 import { formatLog } from "../format.mjs";
 import { UsageError } from "../usage-error.mjs";
 
@@ -6,6 +7,7 @@ import { UsageError } from "../usage-error.mjs";
 export default {
   name: "logs get",
   op: "logGet",
+  sf: { command: "apex get log", flags: [SF_FLAG.org, SF_FLAG.json, ["i log-id", "", true], ["n number", "", true]] },
   options: {
     full: { type: "boolean" },
     "no-trace": sharedOptions["no-trace"]

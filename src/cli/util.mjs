@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pluginResultExitCode } from "../plugin/envelope.mjs";
 import { UsageError } from "../usage-error.mjs";
 
 /** @type {(list: string[] | undefined) => string[] | undefined} */
@@ -65,7 +66,7 @@ export async function renderPluginResult(result, values, format) {
     process.stderr.write(`${result.code}: ${result.message}\n`);
     for (const action of result.actions) process.stderr.write(`  → ${action}\n`);
   }
-  return !result.ok ? (result.code === "usage" ? 2 : 1) : result.failures > 0 ? 1 : 0;
+  return pluginResultExitCode(result);
 }
 
 /**
@@ -82,6 +83,43 @@ export function responseError(res, values) {
     if (res.approvalRequired) process.stderr.write(`re-run with: --confirm ${res.approvalRequired.hash}   (valid 10 min)\n`);
   }
   return exitCode;
+}
+
+/**
+ * Build plugin call arguments shared by `sfd op` and direct plugin commands.
+ * @param {{ operation: string, options: unknown, targetOrg: string | undefined, apiVersion?: string, cwd: string, confirm?: string, plan?: boolean, async?: boolean }} params
+ */
+export function pluginRequestArgs({ operation, options, targetOrg, apiVersion, cwd, confirm, plan, async: isAsync }) {
+  return {
+    operation,
+    options,
+    targetOrg,
+    ...(apiVersion !== undefined ? { apiVersion } : {}),
+    cwd,
+    confirm,
+    mode: plan ? "plan" : "apply",
+    ...(isAsync ? { async: true } : {})
+  };
+}
+
+/** @param {any} event */
+export function formatJobEvent(event) {
+  if (!event || typeof event !== "object") return "";
+  const count = event.done !== undefined || event.total !== undefined ? `${event.done ?? ""}/${event.total ?? ""}` : "";
+  return [event.phase, count, event.message].filter(Boolean).join(" ");
+}
+
+/** @param {any} job */
+export function formatJobSummary(job) {
+  const op = job.operation ? `${job.op}:${job.operation}` : job.op;
+  const event = formatJobEvent(job.latestEvent);
+  const status = job.cancelRequested && job.status === "running" ? "canceling" : job.status;
+  const parts = [job.id, status, op, job.org ?? "-", job.createdAt];
+  if (event) parts.push(`[${event}]`);
+  if (job.error?.message) parts.push(`error: ${job.error.message}`);
+  if (job.remoteState === "uncertain") parts.push("remote-state: uncertain");
+  if (job.cancelWarning) parts.push(`cancel-warning: ${job.cancelWarning}`);
+  return parts.join("  ");
 }
 
 /** @param {boolean | undefined} quiet */

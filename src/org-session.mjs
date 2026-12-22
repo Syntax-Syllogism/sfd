@@ -139,7 +139,7 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     }
     persistOrgTypes();
   }
-  /** @type {Map<string | undefined, Map<string, Promise<MetadataTypeInfo[]>>>} */
+  /** @type {Map<string | undefined, Map<string, {at: number, promise: Promise<MetadataTypeInfo[]>}>>} */
   const typeCache = new Map();
   /** @type {Map<string | undefined, Map<string, {at: number, promise: Promise<any>}>>} Raw Salesforce describes. */
   const sobjectCache = new Map();
@@ -318,6 +318,17 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
   }
 
   /**
+   * Drop expired entries for one alias so stale describes and metadata types
+   * do not sit in memory until the exact same key is requested again.
+   * @template T
+   * @param {Map<string, {at: number, promise: Promise<T>}>} entries
+   * @param {number} at
+   */
+  function sweepExpired(entries, at) {
+    for (const [name, entry] of entries) if (at - entry.at >= DESCRIBE_TTL) entries.delete(name);
+  }
+
+  /**
    * @param {string | undefined} alias
    * @param {SfConnection} conn
    */
@@ -325,16 +336,20 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     const apiVersion = conn.getApiVersion();
     let versions = typeCache.get(alias);
     if (!versions) typeCache.set(alias, versions = new Map());
-    const cached = versions.has(apiVersion);
-    if (!cached) {
+    const at = now();
+    sweepExpired(versions, at);
+    const existing = versions.get(apiVersion);
+    const cached = Boolean(existing);
+    if (!existing) {
       /** @type {Promise<MetadataTypeInfo[]>} */
       const pending = conn.metadata.describe(apiVersion).then((/** @type {any} */ result) => asArray(result.metadataObjects)
         .map((/** @type {any} */ t) => ({ name: t.xmlName, inFolder: Boolean(t.inFolder), children: asArray(t.childXmlNames) }))
         .sort((/** @type {any} */ a, /** @type {any} */ b) => a.name.localeCompare(b.name)));
-      versions.set(apiVersion, pending);
-      pending.catch(() => { if (versions.get(apiVersion) === pending) versions.delete(apiVersion); });
+      const entry = { at, promise: pending };
+      versions.set(apiVersion, entry);
+      pending.catch(() => { if (versions.get(apiVersion) === entry) versions.delete(apiVersion); });
     }
-    return { types: /** @type {MetadataTypeInfo[]} */ (await versions.get(apiVersion)), apiVersion, cached };
+    return { types: /** @type {MetadataTypeInfo[]} */ (await versions.get(apiVersion).promise), apiVersion, cached };
   }
 
   /**
@@ -348,8 +363,9 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     let entries = cache.get(alias);
     if (!entries) cache.set(alias, entries = new Map());
     const at = now();
+    sweepExpired(entries, at);
     const cached = entries.get(key);
-    if (cached && at - cached.at < DESCRIBE_TTL) return cached.promise;
+    if (cached) return cached.promise;
     const entry = { at, promise: load() };
     entries.set(key, entry);
     entry.promise.catch(() => { if (entries.get(key) === entry) entries.delete(key); });
@@ -381,6 +397,13 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     });
   }
 
+  /** @param {Map<string | undefined, Map<string, unknown>>} cache */
+  const countEntries = cache => {
+    let total = 0;
+    for (const entries of cache.values()) total += entries.size;
+    return total;
+  };
+
   return {
     getOrg, withConn, orgType, metadataTypes, describeSObject, describeGlobal, clearDescribes, cachedImpact: impactCache.read,
     clearImpact, traceFor, invalidate, refreshIfAuthChanged, runtimeDir,
@@ -388,6 +411,14 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
     forgetOrg: key => { orgs.delete(key); },
     cachedType: username => cachedTypes[username],
     apiUsage: () => Object.fromEntries(apiUsage),
-    sizes: () => ({ orgs: orgs.size, traces: traces.size, typeCache: typeCache.size, safetyTypes: safetyTypes.size })
+    sizes: () => ({
+      orgs: orgs.size,
+      traces: traces.size,
+      typeCache: countEntries(typeCache),
+      safetyTypes: safetyTypes.size,
+      sobjectCache: countEntries(sobjectCache),
+      globalCache: countEntries(globalCache),
+      impactCache: countEntries(impactCache.entries)
+    })
   };
 }

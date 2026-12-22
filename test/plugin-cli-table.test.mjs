@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { validateCliTable } from "../packages/sfd-plugin/validate.mjs";
 import { loadTable, refreshTableMetadata } from "../src/plugin/table-cache.mjs";
-import { mergeTables, matchCommand, parseCommand, formatPlugin } from "../src/plugin/cli-table.mjs";
+import { mergeTables, matchCommand, parseCommand, formatPlugin, pluginManual } from "../src/plugin/cli-table.mjs";
 import { rewrite } from "../src/rewrite.mjs";
 import { snippet } from "../src/snippet.mjs";
 import { handle } from "../src/hooks.mjs";
@@ -197,6 +197,57 @@ test("repeated metadata refreshes keep table advisories unique", t => {
     assert.deepEqual(entry.problems, first);
     assert.deepEqual(loadTable({ env }).plugins[0].problems, first);
   }
+});
+
+test("preserves plugin-declared --async flags instead of overwriting with host --async", () => {
+  const stringAsync = {
+    apiVersion: 0,
+    commands: [{
+      ...table.commands[0],
+      flags: [{ name: "async", type: "string", char: "a", option: "text" }]
+    }]
+  };
+  const problems = validateCliTable(stringAsync, [descriptor]);
+  assert.equal(problems.some(p => !p.startsWith("warning: ")), false);
+  assert.match(problems.join(";"), /warning:.*--async collides/);
+
+  const parsedStr = parseCommand(["echo", "say", "--async", "hello"], { ...stringAsync.commands[0], name: "echo say" });
+  assert.equal(parsedStr.hostAsync, false);
+  assert.deepEqual(parsedStr.options, { text: "hello" });
+  assert.equal(pluginManual({ ...stringAsync.commands[0], name: "echo say" }).includes("  --async  "), false);
+
+  const parsedShort = parseCommand(["echo", "say", "-a", "world"], { ...stringAsync.commands[0], name: "echo say" });
+  assert.equal(parsedShort.hostAsync, false);
+  assert.deepEqual(parsedShort.options, { text: "world" });
+
+  const boolAsync = {
+    apiVersion: 0,
+    commands: [{
+      ...table.commands[0],
+      flags: [{ name: "async", type: "boolean", option: "loud" }]
+    }]
+  };
+  const parsedBool = parseCommand(["echo", "say", "--async"], { ...boolAsync.commands[0], name: "echo say" });
+  assert.equal(parsedBool.hostAsync, false);
+  assert.deepEqual(parsedBool.options, { loud: true });
+
+  // Unmapped boolean --async keeps its alias and enables host --async.
+  const hostBool = {
+    apiVersion: 0,
+    commands: [{
+      ...table.commands[0],
+      flags: [{ name: "async", type: "boolean", char: "a" }]
+    }]
+  };
+  assert.deepEqual(validateCliTable(hostBool, [descriptor]), []);
+  const parsedHost = parseCommand(["echo", "say", "-a"], { ...hostBool.commands[0], name: "echo say" });
+  assert.equal(parsedHost.hostAsync, true);
+
+  // Command without --async gets host --async.
+  const parsedDefault = parseCommand(["echo", "say", "--text", "hi", "--async"], { ...table.commands[0], name: "echo say" });
+  assert.equal(parsedDefault.hostAsync, true);
+  assert.deepEqual(parsedDefault.options, { text: "hi" });
+  assert.equal(pluginManual({ ...table.commands[0], name: "echo say" }).includes("--async"), true);
 });
 
 test("formatters reuse CSV and support table, summary, JSON and client modules", async t => {
