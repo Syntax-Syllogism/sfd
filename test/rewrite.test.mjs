@@ -24,7 +24,7 @@ for (const [input, expected] of [
   [" \tsf org display\r\n", "sfd org"],
   ["sf apex run -f src/*.apex", "sfd apex -f 'src/*.apex'"],
 ]) test(`PowerShell rewrite: ${input}`, () => {
-  assert.deepEqual(rewrite(input, powershell), { command: expected, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, complete: true, skipped: [] });
+  assert.deepEqual(rewrite(input, powershell), { command: expected, reason: "sfd: warm daemon", rewritten: 1, complete: true, skipped: [] });
 });
 
 for (const input of [
@@ -102,7 +102,7 @@ for (const [input, expected] of rewrites) {
   test(`rewrite: ${input}`, () => {
     const result = rewrite(input);
     if (expected === undefined) assert.ok(result.skip);
-    else { assert.equal(result.command, expected); assert.match(result.reason, /sfd/); }
+    else { assert.equal(result.command, expected); assert.equal(result.reason, result.rewritten > 1 ? `sfd: rewrote ${result.rewritten} calls; warm daemon` : "sfd: warm daemon"); }
   });
 }
 

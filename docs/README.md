@@ -3,7 +3,7 @@ title: sfd documentation
 description: Guides for sfd, which runs common Salesforce CLI operations through a warm local daemon.
 ---
 
-`@syntax-syllogism/sfd` runs common Salesforce CLI operations through a long-lived local daemon, so each call skips the 5–20 seconds `sf` spends loading oclif and its plugins. A warm call answers in about 0.2 seconds. It is meant for agents and scripts that make many small org calls in a row.
+`@syntax-syllogism/sfd` runs common Salesforce CLI operations through a long-lived local daemon, so each call skips loading oclif and its plugins. In a November 5, 2026 benchmark, a 10-row SOQL query took a median of 0.36 seconds with a warm sfd and 2.88 seconds with `sf` (10 runs each, one laptop, one scratch org, sf 2.147.7, sfd 0.5.3). It is meant for agents and scripts that make many small org calls in a row.
 
 ```bash
 npm install --global @syntax-syllogism/sfd

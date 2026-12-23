@@ -238,7 +238,7 @@ function rewritePowerShell(command, table) {
   const mapped = mapArgs(words.slice(1), quotePowerShell, table);
   if (mapped.skip) return mapped;
   if (mapped.apex && !mapped.file) return skip("PowerShell apex run needs a file");
-  return { command: mapped.command, reason: "sfd: warm daemon, ~0.3 s", rewritten: 1, complete: true, skipped: [], policyCalls: [mapped.policyCall] };
+  return { command: mapped.command, reason: "sfd: warm daemon", rewritten: 1, complete: true, skipped: [], policyCalls: [mapped.policyCall] };
 }
 
 /**
@@ -335,5 +335,5 @@ function rewriteShell(command, table) {
   if (!replacements.length) return skip(skipped[0] ?? "not a plain sf invocation (paths, env prefixes and sfdx are unsupported)");
   let output = command;
   for (const { start, end, text } of replacements.toReversed()) output = output.slice(0, start) + text + output.slice(end);
-  return { command: output, reason: replacements.length > 1 ? `sfd: rewrote ${replacements.length} calls; warm daemon, ~0.3 s` : "sfd: warm daemon, ~0.3 s", rewritten: replacements.length, complete: replacements.length === elementCount && replacements.every(item => item.complete), skipped, policyCalls: replacements.map(r => r.policyCall) };
+  return { command: output, reason: replacements.length > 1 ? `sfd: rewrote ${replacements.length} calls; warm daemon` : "sfd: warm daemon", rewritten: replacements.length, complete: replacements.length === elementCount && replacements.every(item => item.complete), skipped, policyCalls: replacements.map(r => r.policyCall) };
 }

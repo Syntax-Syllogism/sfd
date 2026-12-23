@@ -41,6 +41,7 @@ function fixture(t) {
 
 test("snippet includes all command metadata and token tips within 15 lines", () => {
   assert.ok(block.split("\n").length <= 15);
+  assert.ok(block.includes("warm Salesforce daemon, compact output; November 5, 2026 benchmark: 10-row SOQL query, median 0.36 s warm vs 2.88 s `sf`, 10 runs each, one laptop, one scratch org, sf 2.147.7, sfd 0.5.3"));
   for (const { name } of COMMANDS) assert.ok(block.includes(`sfd ${name}`), name);
   assert.ok(block.includes('query "<soql>" --csv --limit 200'));
   assert.ok(block.includes("logs get latest"));

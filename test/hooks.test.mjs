@@ -72,7 +72,7 @@ for (const [agent, config] of Object.entries(configs)) {
   const input = { tool_name: config.tool, hook_event_name: config.event, tool_input: { command: 'sf data query -q "SELECT Id" --json', timeout: 5000, description: "query", run_in_background: true } };
   const updatedInput = { ...input.tool_input, command: "sfd query 'SELECT Id'" };
   const expected = agent === "gemini" ? { hookSpecificOutput: { tool_input: updatedInput } } : {
-    hookSpecificOutput: { hookEventName: "PreToolUse", ...(agent === "codex" ? { permissionDecision: "allow" } : {}), permissionDecisionReason: "sfd: warm daemon, ~0.3 s", updatedInput }
+    hookSpecificOutput: { hookEventName: "PreToolUse", ...(agent === "codex" ? { permissionDecision: "allow" } : {}), permissionDecisionReason: "sfd: warm daemon", updatedInput }
   };
   test(`${agent}: golden response and no opinion inputs`, () => {
     assert.deepEqual(JSON.parse(handle(agent, JSON.stringify(input), {}, "linux")), expected);
