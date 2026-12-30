@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
-import { mkdtempSync, cpSync, rmSync, utimesSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, cpSync, rmSync, utimesSync, readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createSupervisor } from "../src/plugin/supervisor.mjs";
 import { discoverPlugins } from "../src/plugin/discover.mjs";
@@ -169,11 +169,42 @@ test("removed plugin roots fail clearly and invalidate discovery", async t => {
   assert.deepEqual(await supervisor.list(), []);
 });
 
-test("worker start timeout is bounded and the next request can recover", async t => {
-  const { call, root } = fixture(t, { startTimeoutMs: 300 });
+// The start timeout tests hold the start timer and fire it by hand. A healthy worker can need longer
+// than any short real timeout on a loaded machine, which made the recovering request time out too.
+// Only the start timer is held: mock timers break when a child of an earlier test exits late.
+// That also holds the replacement worker's start timer, so each of these tests has its own time
+// limit, which the mock does not reach: a replacement that never starts fails instead of hanging.
+const START_TIMEOUT = 300;
+const HELD_TIMER_TEST = { timeout: 120_000 };
+
+function holdStartTimers(t) {
+  const { setTimeout: realSetTimeout } = globalThis;
+  const held = [];
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (ms !== START_TIMEOUT) return realSetTimeout(callback, ms, ...args);
+    held.push(callback);
+    return realSetTimeout(() => {}, 0);
+  });
+  return held;
+}
+
+async function until(condition) {
+  const deadline = Date.now() + 60_000;
+  while (!(await condition())) {
+    assert.ok(Date.now() < deadline, "timed out waiting for the worker");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
+test("worker start timeout is bounded and the next request can recover", HELD_TIMER_TEST, async t => {
+  const startTimers = holdStartTimers(t);
+  const { call, root } = fixture(t, { startTimeoutMs: START_TIMEOUT });
   const original = readFileSync(resolve(root,"ops.mjs"),"utf8");
   writeFileSync(resolve(root,"ops.mjs"), "await new Promise(resolve => setTimeout(resolve, 10000));\n" + original);
-  assert.equal((await call("say")).code, "worker-start-timeout");
+  const stuck = call("say");
+  await until(() => startTimers.length > 0);
+  startTimers[0]();
+  assert.equal((await stuck).code, "worker-start-timeout");
   writeFileSync(resolve(root,"ops.mjs"), original);
   assert.equal((await call("say")).ok, true);
 });
@@ -256,7 +287,8 @@ test("safe auth retries discard failure reports from the failed attempt", async 
 });
 
 
-test("a timed out worker is replaced before it exits", async t => {
+test("a timed out worker is replaced before it exits", HELD_TIMER_TEST, async t => {
+  const startTimers = holdStartTimers(t);
   const dir = mkdtempSync(resolve(tmpdir(), "sfd-timeout-worker-"));
   const workerPath = resolve(dir, "worker.mjs");
   const marker = resolve(dir, "started");
@@ -268,10 +300,13 @@ test("a timed out worker is replaced before it exits", async t => {
       if (msg.t === "describe" && !first) process.send({ t: "described", id: msg.id, operations: [], problems: [] });
     });
   `);
-  const { supervisor, root, env } = fixture(t, { workerPath, startTimeoutMs: 300 });
+  const { supervisor, root, env } = fixture(t, { workerPath, startTimeoutMs: START_TIMEOUT });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const plugin = discoverPlugins({ env: { ...env, SFD_PLUGIN_PATHS: root } })[0];
-  assert.equal((await supervisor.describe(plugin)).code, "worker-start-timeout");
+  const stuck = supervisor.describe(plugin);
+  await until(() => existsSync(marker));
+  startTimers[0]();
+  assert.equal((await stuck).code, "worker-start-timeout");
   assert.deepEqual((await supervisor.describe(plugin)).problems, []);
 });
 

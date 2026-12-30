@@ -1,4 +1,27 @@
 {
   "version": 1,
-  "tests": []
+  "tests": [
+    {
+      "id": "node:test/plugin-worker.test.mjs::a timed out worker is replaced before it exits",
+      "adapter": "node",
+      "file": "test/plugin-worker.test.mjs",
+      "name": "a timed out worker is replaced before it exits",
+      "since": "2026-12-26",
+      "expires": "2027-01-09",
+      "failRate": 0.3,
+      "nights": 1,
+      "sample": "Expected values to be strictly deep-equal:\n\nundefined !== []"
+    },
+    {
+      "id": "node:test/plugin-worker.test.mjs::worker start timeout is bounded and the next request can recover",
+      "adapter": "node",
+      "file": "test/plugin-worker.test.mjs",
+      "name": "worker start timeout is bounded and the next request can recover",
+      "since": "2026-12-26",
+      "expires": "2027-01-09",
+      "failRate": 0.05,
+      "nights": 2,
+      "sample": "Expected values to be strictly equal:\n\nfalse !== true"
+    }
+  ]
 }

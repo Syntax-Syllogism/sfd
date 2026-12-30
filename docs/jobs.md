@@ -115,8 +115,10 @@ before that check.
   was started for, so production and unknown orgs ask for approval (exit 4)
   before `cancelDeploy` is called. The approval request leaves the job running,
   so it can finish while you decide. Repeating the command with
-  `--confirm <hash>` cancels it if it is still running. Canceling any other job
-  is not checked.
+  `--confirm <hash>` cancels it if it is still running. If an alias is spelled
+  like the job's recorded username and points to another org, `job cancel` exits
+  1 with `org-changed` and leaves the job running; remove the alias and run it
+  again. Canceling any other job is not checked.
 - `sfd op --async` skips the gate at start. The plugin's own policy check runs
   inside the job. An approval request or denial then makes the job `failed`
   with exit code 4 at `job wait`, not at the `--async` call. Run

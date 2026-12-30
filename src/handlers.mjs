@@ -91,13 +91,18 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
    * @param {import("./types.js").Request} args
    * @param {string[]} effects
    * @param {string} [alias] Alias for the policy's org overrides, when it differs from the org to connect to.
+   * @param {string} [expected] Username that `args.org` must still resolve to.
    */
-  async function policyGate(operation, args, effects, alias = args.org) {
+  async function policyGate(operation, args, effects, alias = args.org, expected = undefined) {
     const policy = getPolicy();
     // Default reads need no org lookup; custom read restrictions still apply.
     if (effects[0] !== "read" || Object.values(policy.rules).some(row => row.read !== "allow")) {
       const org = await session.withConn(args.org, (_conn, found) => found, { retry: true });
       const username = org.getUsername();
+      if (expected !== undefined && username !== expected) {
+        throw Object.assign(new Error(`An alias named ${expected} now points to ${username}, so the org this job runs against cannot be checked. Remove that alias and re-run the command.`),
+          { errorCode: "org-changed" });
+      }
       const { confirm, op, v, raw, async: _async, ...options } = args;
       checkPolicy({ operation, username, alias, options, effects,
         orgType: await session.orgType(args.org, org), policy, runtimeDir: session.runtimeDir(), confirm });
@@ -115,7 +120,8 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
     if (op.policyTarget) {
       const target = op.policyTarget(jobStore, args);
       // Connect by the recorded username: the job's alias may have been repointed since.
-      if (target) await policyGate(op.name, { ...args, org: target.username ?? target.org }, op.effects(args), target.org);
+      // An alias spelled like that username would redirect the lookup too, so it must resolve to itself.
+      if (target) await policyGate(op.name, { ...args, org: target.username ?? target.org }, op.effects(args), target.org, target.username);
     } else if (op.policy) {
       checkedUsername = await policyGate(op.name, args, op.effects(args));
     }

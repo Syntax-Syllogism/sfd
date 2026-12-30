@@ -196,6 +196,19 @@ test("canceling a production deploy job asks first and cancels once confirmed", 
   assert.equal(state.cancelCalls, 1);
 });
 
+test("an alias spelled like the job's username cannot move the cancel gate to another org", async t => {
+  const { handlers, state, deploy, cancel } = policyRuntime(t);
+  const { jobId } = await deploy("prod");
+  // The recorded username now resolves, as an alias, to an org where cancel needs no approval.
+  state.aliases["prod-user"] = "scratch-user";
+
+  await assert.rejects(cancel(jobId), err => err.errorCode === "org-changed" && err.message.includes("prod-user"));
+  assert.equal(state.cancelCalls, 0);
+  const job = await handlers.jobStatus({ id: jobId });
+  assert.equal(job.status, "running");
+  assert.equal(job.cancelRequested, undefined);
+});
+
 test("canceling a deploy job is allowed on scratch and sandbox orgs", async t => {
   const { state, deploy, cancel } = policyRuntime(t);
   for (const org of ["scratch", "sandbox"]) {

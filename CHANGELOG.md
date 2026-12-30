@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-30
+
+### Security
+
+- `sfd job cancel` no longer lets an alias spelled like the job's username move the policy check to another org. It now refuses with `org-changed` until the alias is removed
+
 ## [0.12.3] - 2026-12-30
 
 ### Changed
