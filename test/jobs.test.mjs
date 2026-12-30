@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -240,117 +240,162 @@ test("CLI deploy --async, job status, job wait, job list and job cancel work end
     SFD_PLUGIN_PATHS: fileURLToPath(new URL("./fixtures/plugins/echo", import.meta.url)),
     SF_TARGET_ORG: "stub-org"
   };
-  const sfd = args => spawnSync(process.execPath, [bin, ...args], { env, cwd: projectDir, encoding: "utf8" });
-  t.after(() => {
-    sfd(["stop"]);
+  const sfd = (args, runEnv = env) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [bin, ...args], { env: runEnv, cwd: projectDir });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", status => resolve({ status, stdout, stderr }));
+  });
+  t.after(async () => {
+    await sfd(["stop"]);
     rmSync(runtime, { recursive: true, force: true });
     rmSync(sfRoot, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  // Sync deploy vs async deploy + job wait return the same result.
-  const syncDeploy = sfd(["deploy", "-m", "ApexClass:Demo", "--json"]);
+  // Warm the daemon once with the synchronous deploy, then overlap the
+  // independent CLI flows while preserving each flow's internal ordering.
+  const syncDeploy = await sfd(["deploy", "-m", "ApexClass:Demo", "--json"]);
   assert.equal(syncDeploy.status, 0, syncDeploy.stderr);
-  const asyncDeploy = sfd(["deploy", "-m", "ApexClass:Demo", "--async", "--json"]);
-  assert.equal(asyncDeploy.status, 0, asyncDeploy.stderr);
-  const { jobId } = JSON.parse(asyncDeploy.stdout).result;
-  assert.match(jobId, /^job-/);
 
-  const waited = sfd(["job", "wait", jobId, "--json"]);
-  assert.equal(waited.status, 0, waited.stderr);
-  assert.deepEqual(JSON.parse(waited.stdout).result.result, JSON.parse(syncDeploy.stdout).result);
+  // Sync deploy vs async deploy + job wait return the same result.
+  const deployFlow = (async () => {
+    const asyncDeploy = await sfd(["deploy", "-m", "ApexClass:Demo", "--async", "--json"]);
+    assert.equal(asyncDeploy.status, 0, asyncDeploy.stderr);
+    const { jobId } = JSON.parse(asyncDeploy.stdout).result;
+    assert.match(jobId, /^job-/);
 
-  // Snapshot exists in runtime dir and survives client restart.
-  assert.equal(existsSync(join(runtime, "jobs.json")), true);
-  const status = sfd(["job", "status", jobId, "--json"]);
-  assert.equal(status.status, 0, status.stderr);
-  assert.equal(JSON.parse(status.stdout).result.status, "succeeded");
+    const waited = await sfd(["job", "wait", jobId, "--json"]);
+    assert.equal(waited.status, 0, waited.stderr);
+    assert.deepEqual(JSON.parse(waited.stdout).result.result, JSON.parse(syncDeploy.stdout).result);
+
+    // Snapshot exists in runtime dir and survives client restart.
+    assert.equal(existsSync(join(runtime, "jobs.json")), true);
+    const status = await sfd(["job", "status", jobId, "--json"]);
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).result.status, "succeeded");
+  })();
 
   // Slow deploy can be canceled cleanly.
-  const slow = sfd(["deploy", "-m", "ApexClass:Slow", "--async", "--json"]);
-  assert.equal(slow.status, 0, slow.stderr);
-  const slowId = JSON.parse(slow.stdout).result.jobId;
-  const list = sfd(["job", "list", "--json"]);
-  assert.equal(list.status, 0, list.stderr);
-  assert.ok(JSON.parse(list.stdout).result.jobs.some(j => j.id === slowId));
-  const cancel = sfd(["job", "cancel", slowId, "--json"]);
-  assert.equal(cancel.status, 0, cancel.stderr);
-  assert.equal(JSON.parse(cancel.stdout).result.canceled, true);
-  const slowWait = sfd(["job", "wait", slowId, "--json"]);
-  assert.equal(slowWait.status, 1);
-  assert.equal(JSON.parse(slowWait.stdout).result.status, "canceled");
+  const slowFlow = (async () => {
+    const slow = await sfd(["deploy", "-m", "ApexClass:Slow", "--async", "--json"]);
+    assert.equal(slow.status, 0, slow.stderr);
+    const slowId = JSON.parse(slow.stdout).result.jobId;
+    const list = await sfd(["job", "list", "--json"]);
+    assert.equal(list.status, 0, list.stderr);
+    assert.ok(JSON.parse(list.stdout).result.jobs.some(j => j.id === slowId));
+    const cancel = await sfd(["job", "cancel", slowId, "--json"]);
+    assert.equal(cancel.status, 0, cancel.stderr);
+    assert.equal(JSON.parse(cancel.stdout).result.canceled, true, cancel.stdout);
+    const slowWait = await sfd(["job", "wait", slowId, "--json"]);
+    assert.equal(slowWait.status, 1, slowWait.stderr);
+    assert.equal(JSON.parse(slowWait.stdout).result.status, "canceled");
+  })();
 
   // Async plugin op works and --plan + --async is a usage error (exit 2).
-  const badPlan = sfd(["op", "echo.say", "--plan", "--async"]);
-  assert.equal(badPlan.status, 2);
-  const pluginAsync = sfd(["op", "echo.say", "--options-json", '{"text":"hi"}', "--async", "--json"]);
-  assert.equal(pluginAsync.status, 0, pluginAsync.stderr);
-  const pluginJobId = JSON.parse(pluginAsync.stdout).jobId;
-  const pluginWait = sfd(["job", "wait", pluginJobId, "--json"]);
-  assert.equal(pluginWait.status, 0, pluginWait.stderr);
-  assert.equal(JSON.parse(pluginWait.stdout).result.result.data.text, "hi");
+  const badPlanFlow = (async () => {
+    const badPlan = await sfd(["op", "echo.say", "--plan", "--async"]);
+    assert.equal(badPlan.status, 2);
+  })();
+  // Start the first plugin lookup before the other plugin flows so the registry
+  // cache is warm when they run, matching sequential cache-hit coverage.
+  const pluginAsyncStarted = sfd(["op", "echo.say", "--options-json", '{"text":"hi"}', "--async", "--json"]);
+  const pluginFlow = (async () => {
+    const pluginAsync = await pluginAsyncStarted;
+    assert.equal(pluginAsync.status, 0, pluginAsync.stderr);
+    const pluginJobId = JSON.parse(pluginAsync.stdout).jobId;
+    const pluginWait = await sfd(["job", "wait", pluginJobId, "--json"]);
+    assert.equal(pluginWait.status, 0, pluginWait.stderr);
+    assert.equal(JSON.parse(pluginWait.stdout).result.result.data.text, "hi");
+  })();
 
   // Unknown job exits 1.
-  const missing = sfd(["job", "status", "job-doesnotexist"]);
-  assert.equal(missing.status, 1);
+  const missingFlow = (async () => {
+    const missing = await sfd(["job", "status", "job-doesnotexist"]);
+    assert.equal(missing.status, 1);
+  })();
 
   // Plugin usage error inside a job exits 2 in BOTH --json and plain modes.
-  const envNoOrg = { ...env };
-  delete envNoOrg.SF_TARGET_ORG;
-  const usageAsync = spawnSync(process.execPath, [bin, "op", "echo.whoami", "--async", "--json"], { env: envNoOrg, cwd: projectDir, encoding: "utf8" });
-  assert.equal(usageAsync.status, 0, usageAsync.stderr);
-  const usageJobId = JSON.parse(usageAsync.stdout).jobId;
-  const usageWaitJson = sfd(["job", "wait", usageJobId, "--json"]);
-  assert.equal(usageWaitJson.status, 2, usageWaitJson.stdout + usageWaitJson.stderr);
-  assert.equal(JSON.parse(usageWaitJson.stdout).result.status, "failed");
-  assert.equal(JSON.parse(usageWaitJson.stdout).result.result.code, "usage");
-  const usageWaitPlain = sfd(["job", "wait", usageJobId]);
-  assert.equal(usageWaitPlain.status, 2, usageWaitPlain.stdout + usageWaitPlain.stderr);
-  assert.match(usageWaitPlain.stderr, /^usage:/);
+  const usageFlow = (async () => {
+    const envNoOrg = { ...env };
+    delete envNoOrg.SF_TARGET_ORG;
+    await pluginAsyncStarted;
+    const usageAsync = await sfd(["op", "echo.whoami", "--async", "--json"], envNoOrg);
+    assert.equal(usageAsync.status, 0, usageAsync.stderr);
+    const usageJobId = JSON.parse(usageAsync.stdout).jobId;
+    const usageWaitJson = await sfd(["job", "wait", usageJobId, "--json"]);
+    assert.equal(usageWaitJson.status, 2, usageWaitJson.stdout + usageWaitJson.stderr);
+    assert.equal(JSON.parse(usageWaitJson.stdout).result.status, "failed");
+    assert.equal(JSON.parse(usageWaitJson.stdout).result.result.code, "usage");
+    const usageWaitPlain = await sfd(["job", "wait", usageJobId]);
+    assert.equal(usageWaitPlain.status, 2, usageWaitPlain.stdout + usageWaitPlain.stderr);
+    assert.match(usageWaitPlain.stderr, /^usage:/);
+  })();
 
   // Unknown plugin operation fails the job (never falsely succeeded).
-  const unknownOp = sfd(["op", "echo.missing", "--async", "--json"]);
-  assert.equal(unknownOp.status, 0, unknownOp.stderr);
-  const unknownOpId = JSON.parse(unknownOp.stdout).jobId;
-  const unknownOpWait = sfd(["job", "wait", unknownOpId, "--json"]);
-  assert.equal(unknownOpWait.status, 1);
-  assert.equal(JSON.parse(unknownOpWait.stdout).result.status, "failed");
-  assert.equal(JSON.parse(unknownOpWait.stdout).result.error.errorCode, "unknown-operation");
+  const unknownOpFlow = (async () => {
+    await pluginAsyncStarted;
+    const unknownOp = await sfd(["op", "echo.missing", "--async", "--json"]);
+    assert.equal(unknownOp.status, 0, unknownOp.stderr);
+    const unknownOpId = JSON.parse(unknownOp.stdout).jobId;
+    const unknownOpWait = await sfd(["job", "wait", unknownOpId, "--json"]);
+    assert.equal(unknownOpWait.status, 1);
+    assert.equal(JSON.parse(unknownOpWait.stdout).result.status, "failed");
+    assert.equal(JSON.parse(unknownOpWait.stdout).result.error.errorCode, "unknown-operation");
+  })();
 
   // Async test success and failure (stub returns failing: 1 for --logs).
-  const testOk = sfd(["test", "-n", "DemoTest", "-y", "--async", "--json"]);
-  assert.equal(testOk.status, 0, testOk.stderr);
-  const testOkId = JSON.parse(testOk.stdout).result.jobId;
-  const testOkWait = sfd(["job", "wait", testOkId, "--json"]);
-  assert.equal(testOkWait.status, 0, testOkWait.stderr);
-  assert.equal(JSON.parse(testOkWait.stdout).result.status, "succeeded");
-
-  const testFail = sfd(["test", "-n", "DemoTest", "--logs", "--async", "--json"]);
-  assert.equal(testFail.status, 0, testFail.stderr);
-  const testFailId = JSON.parse(testFail.stdout).result.jobId;
-  const testFailWait = sfd(["job", "wait", testFailId, "--json"]);
-  assert.equal(testFailWait.status, 1);
-  const testFailBody = JSON.parse(testFailWait.stdout).result;
-  assert.equal(testFailBody.status, "failed");
-  assert.equal(testFailBody.result.failing, 1);
+  const testOkFlow = (async () => {
+    const testOk = await sfd(["test", "-n", "DemoTest", "-y", "--async", "--json"]);
+    assert.equal(testOk.status, 0, testOk.stderr);
+    const testOkId = JSON.parse(testOk.stdout).result.jobId;
+    const testOkWait = await sfd(["job", "wait", testOkId, "--json"]);
+    assert.equal(testOkWait.status, 0, testOkWait.stderr);
+    assert.equal(JSON.parse(testOkWait.stdout).result.status, "succeeded");
+  })();
+  const testFailFlow = (async () => {
+    const testFail = await sfd(["test", "-n", "DemoTest", "--logs", "--async", "--json"]);
+    assert.equal(testFail.status, 0, testFail.stderr);
+    const testFailId = JSON.parse(testFail.stdout).result.jobId;
+    const testFailWait = await sfd(["job", "wait", testFailId, "--json"]);
+    assert.equal(testFailWait.status, 1);
+    const testFailBody = JSON.parse(testFailWait.stdout).result;
+    assert.equal(testFailBody.status, "failed");
+    assert.equal(testFailBody.result.failing, 1);
+  })();
 
   // Direct plugin command supports --async and returns bare { jobId, ... }.
-  const directAsync = sfd(["echo", "say", "--text", "direct", "--async", "--json"]);
-  assert.equal(directAsync.status, 0, directAsync.stderr);
-  const directJobId = JSON.parse(directAsync.stdout).jobId;
-  const directWait = sfd(["job", "wait", directJobId, "--json"]);
-  assert.equal(directWait.status, 0, directWait.stderr);
-  assert.equal(JSON.parse(directWait.stdout).result.result.data.text, "direct");
+  const directFlow = (async () => {
+    await pluginAsyncStarted;
+    const directAsync = await sfd(["echo", "say", "--text", "direct", "--async", "--json"]);
+    assert.equal(directAsync.status, 0, directAsync.stderr);
+    const directJobId = JSON.parse(directAsync.stdout).jobId;
+    const directWait = await sfd(["job", "wait", directJobId, "--json"]);
+    assert.equal(directWait.status, 0, directWait.stderr);
+    assert.equal(JSON.parse(directWait.stdout).result.result.data.text, "direct");
+  })();
 
   // CLI wait timeout returns exit 1 while leaving the job running.
-  const slow2 = sfd(["deploy", "-m", "ApexClass:Slow", "--async", "--json"]);
-  assert.equal(slow2.status, 0, slow2.stderr);
-  const slow2Id = JSON.parse(slow2.stdout).result.jobId;
-  const timedOut = sfd(["job", "wait", slow2Id, "--timeout", "0.001"]);
-  assert.equal(timedOut.status, 1);
-  assert.match(timedOut.stdout, /still running/);
-  const slow2Cancel = sfd(["job", "cancel", slow2Id, "--json"]);
-  assert.equal(slow2Cancel.status, 0, slow2Cancel.stderr);
+  const timeoutFlow = (async () => {
+    const slow2 = await sfd(["deploy", "-m", "ApexClass:Slow", "--async", "--json"]);
+    assert.equal(slow2.status, 0, slow2.stderr);
+    const slow2Id = JSON.parse(slow2.stdout).result.jobId;
+    const timedOut = await sfd(["job", "wait", slow2Id, "--timeout", "0.001"]);
+    assert.equal(timedOut.status, 1, timedOut.stderr);
+    assert.match(timedOut.stdout, /still running/, timedOut.stderr);
+    const slow2Cancel = await sfd(["job", "cancel", slow2Id, "--json"]);
+    assert.equal(slow2Cancel.status, 0, slow2Cancel.stderr);
+  })();
+
+  await Promise.all([
+    deployFlow, slowFlow, badPlanFlow, pluginFlow, missingFlow, usageFlow,
+    unknownOpFlow, testOkFlow, testFailFlow, directFlow, timeoutFlow
+  ]);
 });
 
 test("job store derives failed status from unsuccessful deploy, test and plugin results while retaining result", async () => {
@@ -551,6 +596,28 @@ test("job snapshot allowlists safe metadata and never persists sensitive events,
   assert.equal(snapTestEvent.latestEvent.testRunId, "707000000000088AAA");
   assert.equal("deployId" in snapTestEvent.latestEvent, false);
   store.shutdown();
+});
+
+test("shutdown ends a pending wait on a job that ignores the abort", { timeout: 5_000 }, async () => {
+  const store = createJobStore();
+  const { jobId } = store.start({ op: "deploy", org: "dev", run: () => new Promise(() => {}) });
+  const waits = [store.wait(jobId), store.wait(jobId, { timeoutMs: 60_000 })];
+  store.shutdown();
+  for (const wait of waits) await assert.rejects(wait, { name: "Aborted", message: /exited before job/ });
+});
+
+test("a closed store rejects new jobs without running them", async () => {
+  const store = createJobStore();
+  store.shutdown();
+  let ran = false;
+  assert.throws(
+    () => store.start({ op: "deploy", org: "dev", run: async () => { ran = true; } }),
+    { name: "Aborted", message: /job was not started/ }
+  );
+  // start() defers run() to a microtask, so give it the chance to fire.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ran, false);
+  assert.equal(store.activeCount(), 0);
 });
 
 test("job store prunes expired jobs automatically without any job-management request", async t => {

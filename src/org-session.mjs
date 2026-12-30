@@ -8,7 +8,7 @@ import { paths } from "./paths.mjs";
 import { writeOrgTypes } from "./policy.mjs";
 import { withBackoff, LIMIT_ERRORS } from "./limit.mjs";
 import { asArray } from "./format.mjs";
-import { ensureTrace, isSessionError, serial } from "./sf-util.mjs";
+import { ensureTrace, isSessionError, serial, traceNeededMs } from "./sf-util.mjs";
 
 /** @typedef {import("./types.js").SfConnection} SfConnection */
 /** @typedef {import("./types.js").SfOrg} SfOrg */
@@ -149,13 +149,13 @@ export function createOrgSession({ core, home, env, onAuthChanged = () => {}, no
   /** @type {Map<string | undefined, Trace & { userId: string }>} */
   const traces = new Map();
   const traceQueue = serial();
-  /** @type {(conn: SfConnection, alias: string | undefined, user: User, noTrace: boolean | undefined) => Promise<(Trace & { username: string }) | undefined> | undefined} */
-  const traceFor = (conn, alias, user, noTrace) => noTrace ? undefined : traceQueue(async () => {
+  /** @type {import("./types.js").OrgSession["traceFor"]} */
+  const traceFor = (conn, alias, user, noTrace, waitMinutes) => noTrace ? undefined : traceQueue(async () => {
     const cached = traces.get(alias);
-    if (cached?.userId === user.id && Date.parse(cached.expires) > Date.now() + 300000) return undefined;
-    const trace = await ensureTrace(conn, user.id);
+    if (cached?.userId === user.id && Date.parse(cached.expires) > Date.now() + traceNeededMs(waitMinutes)) return undefined;
+    const trace = await ensureTrace(conn, user.id, waitMinutes);
     traces.set(alias, { ...trace, userId: user.id });
-    return trace.action === "existing" ? undefined : { ...trace, username: user.username };
+    return trace.action === "existing" && !trace.notice ? undefined : { ...trace, username: user.username };
   });
   let stamp = authStamp(home);
 

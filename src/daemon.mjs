@@ -49,6 +49,7 @@ try {
     hasBackgroundWork: () => jobs.activeCount() > 0,
     onElected: () => jobs.activateSnapshot(),
     onDrain: () => jobs.releaseSnapshot({ unlink: !p.pipeFile }),
+    onDrainDeadline: () => jobs.shutdown(),
     onEndpointRemoved: () => jobs.releaseSnapshot({ unlink: true }),
     onExit: (/** @type {string} */ reason) => {
       jobs.shutdown();

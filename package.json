@@ -1,6 +1,6 @@
 {
   "name": "@syntax-syllogism/sfd",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Warm Salesforce CLI daemon: SOQL, anonymous Apex, REST, describe, deploy, and Apex tests without sf startup cost.",
   "type": "module",
   "bin": {
@@ -59,6 +59,6 @@
   },
   "devDependencies": {
     "@types/node": "^22",
-    "typescript": "7.0.2"
+    "typescript": "7.1.2"
   }
 }

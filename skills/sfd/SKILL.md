@@ -44,6 +44,8 @@ is subject to the org's write policy. Run a whole test class with
 `sfd test -n AccountServiceTest`. Use `--async` on `deploy`, `test` or plugin
 operations to return a job ID, then check it with `sfd job status <id>`,
 `sfd job wait <id> [--timeout <min>]`, `sfd job cancel <id>`, or `sfd job list`.
+Canceling a running deploy job is an org write: on a production or unknown org it
+exits 4 and needs the user's approval, like the deploy itself.
 Use a log ID from `sfd logs` to select a
 specific transaction and `--full` on `logs get` when you need the raw log.
 

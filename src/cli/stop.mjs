@@ -12,13 +12,14 @@ export default {
   json: false,
   health: true,
   async run() {
-    const { call, isRunning, stopLegacyPipe } = await import("../client.mjs");
-    if (!(await isRunning())) {
-      if (await stopLegacyPipe()) { print("sfd stopping"); return 0; }
-      print("sfd not running");
-      return 0;
+    const { call, stopLegacyPipe } = await import("../client.mjs");
+    try {
+      // `stop` is honoured whatever the version, so it needs no probe first.
+      await call(this.op, {}, { autoStart: false, health: this.health });
+    } catch (e) {
+      if (!["ENOENT", "ECONNREFUSED"].includes(/** @type {any} */ (e)?.code)) throw e;
+      if (!(await stopLegacyPipe())) { print("sfd not running"); return 0; }
     }
-    await call(this.op, {}, { autoStart: false, health: this.health });
     print("sfd stopping");
     return 0;
   }

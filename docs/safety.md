@@ -8,7 +8,8 @@ sfd gates built-in commands and plugin operations by declared effects and target
 Source: `src/policy.mjs` (`checkPolicy`, `decide`, `builtinEffects`, `DEFAULT_POLICY`,
 the policy loader), `src/ops/effects.mjs` (`EFFECTS`, the declared effects of each
 built-in), `src/handlers.mjs` (`policyGate`, and the wrapper that runs it before the
-project queue), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
+project queue), `src/ops/job-cancel.mjs` (`policyTarget`, which gates against the
+job's org), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
 (`CONFIRM_DENY_RULES` and the `ask` decisions), and the plugin effects ceiling in
 `src/plugin/handler.mjs` and `src/plugin/supervisor.mjs`. Tests:
 `test/policy.test.mjs`, `test/ops-registry.test.mjs` and `test/hooks.test.mjs`.
@@ -17,13 +18,22 @@ project queue), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
 
 | Effect | Built-in commands | Scratch | Sandbox | Production / unknown |
 | --- | --- | --- | --- | --- |
-| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test, job status/wait/cancel/list | allow | allow | allow |
+| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test, job status/wait/list | allow | allow | allow |
 | `local-write` | retrieve | allow | allow | allow |
-| `org-write` | deploy, apex, REST POST/PATCH/PUT | allow | allow | ask |
+| `org-write` | deploy, apex, REST POST/PATCH/PUT, job cancel | allow | allow | ask |
 | `destructive` | REST DELETE | allow | ask | ask |
 
-`ping`, `status`, `reload` and `job status`/`wait`/`cancel`/`list` are daemon commands that never reach an org, so they
-skip the generic gate. `org list` applies its own check, against the most restricted
+`ping`, `status`, `reload` and `job status`/`wait`/`list` are daemon commands that never reach an org, so they
+skip the generic gate.
+
+`job cancel` is gated only when the cancel reaches an org, which today means a
+running deploy job (it calls `cancelDeploy`). The check uses the username the
+deploy was approved for, even if the alias has since been repointed, and the
+same org-type overrides. On production or unknown orgs it exits 4 and needs its
+own `--confirm <hash>`; the deploy's approval does not carry over. Canceling a
+missing, finished, test or plugin job stays local and is not checked.
+
+`org list` applies its own check, against the most restricted
 org it lists. `deploy --async` and `test --async` evaluate the policy gate
 synchronously before returning a job ID. `sfd op --async` does not: the plugin's
 own policy check runs inside the job, so an approval request or denial appears

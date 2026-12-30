@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AlreadyRunning, startServer } from "../src/server.mjs";
+import { createJobStore } from "../src/jobs.mjs";
 import { socketPath as socketFor } from "../src/paths.mjs";
 import {
   PIPE_AUTH_FILE,
@@ -150,6 +151,18 @@ test("idle timeout drains", async t => {
   assert.deepEqual(exits, ["idle"]);
 });
 
+test("idle timeout re-arms while background work remains and drains after it clears", async t => {
+  let background = true;
+  let checks = 0;
+  const srv = await server(t, { idleMs: 20, hasBackgroundWork: () => { checks++; return background; } });
+  for (let i = 0; i < 200 && checks < 2; i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(checks >= 2, `expected the idle timer to re-arm, saw ${checks} check(s)`);
+  assert.deepEqual(srv.exits, []);
+  background = false;
+  for (let i = 0; i < 200 && srv.exits.length === 0; i++) await new Promise(r => setTimeout(r, 10));
+  assert.deepEqual(srv.exits, ["idle"]);
+});
+
 test("refuses a live socket and replaces a dead one", async t => {
   const { socket, pipeFile } = await server(t);
   await assert.rejects(startServer({ socket, pipeFile, version: "1", handlers: {} }), AlreadyRunning);
@@ -208,7 +221,7 @@ test("disconnecting an abortable handler releases active work and permits idle d
 
 test("malformed requests and prototype keys cannot drain or dispatch", async t => {
   const srv = await server(t, { handlers: { echo: async () => "ok" } });
-  for (const line of ["null", "1", '"x"', "[]", "{}", '{"op":null}', '{"op":1}', "{", ""]) {
+  for (const line of ["null", "1", '"x"', "[]", "{}", '{"op":null}', '{"op":1}', '{"op":"echo"}', '{"op":"echo","v":1}', '{"op":"echo","v":null}', '{"op":"stop","v":1}', "{", ""]) {
     assert.equal(JSON.parse(await rawSend(srv, line)).name, "BadRequest");
     assert.equal((await send(srv, { op: "echo", v: "1" })).result, "ok");
   }
@@ -249,7 +262,152 @@ test("access logs contain timing and errors without request payloads", async t =
   const access = records.filter(record => record.msg === "request");
   assert.equal(access.length, 2); assert.equal(access[0].status, 0);
   assert.equal(access[0].qLen, 12); assert.equal(access[0].op, "query");
-  assert.equal(typeof access[0].ms, "number"); assert.equal(records[0].reqId, access[0].reqId);
+  assert.equal(typeof access[0].ms, "number");
+  // Named-pipe daemons log their election first, so find the handler line by message.
+  assert.equal(records.find(record => record.msg === "handler").reqId, access[0].reqId);
   assert.equal(access[1].status, 1); assert.equal(access[1].error, "TypeError");
   assert.doesNotMatch(JSON.stringify(records), /secret/);
+});
+
+const until = async predicate => {
+  for (let i = 0; i < 200 && !predicate(); i++) await new Promise(r => setTimeout(r, 10));
+  assert.ok(predicate(), "condition not reached");
+};
+const settle = () => new Promise(r => setTimeout(r, 150));
+
+for (const reason of ["version", "stale"]) {
+  test(`a ${reason} drain waits for running jobs`, async t => {
+    let running = true;
+    const srv = await server(t, { handlers: { echo: async () => "ok" }, hasBackgroundWork: () => running, isStale: () => reason === "stale" });
+    await send(srv, { op: "echo", v: reason === "version" ? "2" : "1" });
+    // The endpoint is free at once, so a replacement can bind while the jobs finish.
+    if (!windows) assert.equal(existsSync(srv.socket), false);
+    await settle();
+    assert.deepEqual(srv.exits, []);
+    running = false;
+    await until(() => srv.exits.length > 0);
+    assert.deepEqual(srv.exits, [reason]);
+  });
+}
+
+test("the drain cap answers a job wait before exit, even if the job ignores the abort", { timeout: 10_000 }, async t => {
+  const jobs = createJobStore();
+  const { jobId } = jobs.start({ op: "deploy", org: "dev", run: () => new Promise(() => {}) });
+  let waiting = false;
+  const srv = await server(t, { drainCapMs: 200,
+    hasBackgroundWork: () => jobs.activeCount() > 0,
+    onDrainDeadline: () => jobs.shutdown(),
+    handlers: { jobWait: () => { waiting = true; return jobs.wait(jobId); } } });
+  const wait = send(srv, { op: "jobWait", v: "1" });
+  await until(() => waiting);
+  await send(srv, { op: "echo", v: "2" });
+  assert.deepEqual(srv.exits, []);
+  assert.equal((await wait).name, "Aborted");
+  await until(() => srv.exits.length > 0);
+  assert.deepEqual(srv.exits, ["version"]);
+});
+
+test("the drain cap aborts running jobs while an in-flight request goes on to finish", async t => {
+  const jobs = createJobStore();
+  let aborted = false;
+  const { jobId } = jobs.start({ op: "deploy", org: "dev", run: ctx => new Promise((_resolve, reject) => {
+    ctx.signal.addEventListener("abort", () => { aborted = true; reject(new Error("aborted")); }, { once: true });
+  }) });
+  let release;
+  let waiting = false;
+  const srv = await server(t, { drainCapMs: 200,
+    hasBackgroundWork: () => jobs.activeCount() > 0,
+    onDrainDeadline: () => jobs.shutdown(),
+    handlers: {
+      slow: () => new Promise(r => (release = r)),
+      jobWait: () => { waiting = true; return jobs.wait(jobId); }
+    } });
+  const slow = send(srv, { op: "slow", v: "1" });
+  const wait = send(srv, { op: "jobWait", v: "1" });
+  await until(() => release && waiting);
+  await send(srv, { op: "echo", v: "2" });
+  assert.equal(aborted, false);
+  await until(() => aborted);
+  assert.equal((await wait).name, "Aborted");
+  await settle();
+  assert.deepEqual(srv.exits, []);
+  release("done");
+  assert.deepEqual(await slow, { status: 0, result: "done" });
+  await until(() => srv.exits.length > 0);
+  assert.deepEqual(srv.exits, ["version"]);
+});
+
+for (const jobAtDrain of [false, true]) {
+  test(`a job submitted after the drain cap is rejected (${jobAtDrain ? "last job ended before the cap" : "no job at drain"})`, { timeout: 10_000 }, async t => {
+    const jobs = createJobStore();
+    let finish;
+    if (jobAtDrain) jobs.start({ op: "deploy", org: "dev", run: () => new Promise(r => (finish = r)) });
+    let approve;
+    let ran = false;
+    let capped = false;
+    const srv = await server(t, { drainCapMs: 200,
+      hasBackgroundWork: () => jobs.activeCount() > 0,
+      onDrainDeadline: () => { capped = true; jobs.shutdown(); },
+      handlers: { deploy: async () => {
+        await new Promise(r => (approve = r)); // stands in for a slow policy check
+        return jobs.start({ op: "deploy", org: "dev", run: async () => { ran = true; } });
+      } } });
+    t.after(() => approve?.()); // so a failed assertion cannot leave the request open
+    const late = send(srv, { op: "deploy", v: "1" });
+    await until(() => approve);
+    await send(srv, { op: "echo", v: "2" });
+    finish?.();
+    await until(() => capped);
+    assert.deepEqual(srv.exits, []);
+    approve();
+    assert.equal((await late).name, "Aborted");
+    assert.equal(ran, false);
+    await until(() => srv.exits.length > 0);
+    assert.deepEqual(srv.exits, ["version"]);
+  });
+}
+
+for (const reason of ["stop", "signal"]) {
+  test(`${reason} ends a drain that is waiting for jobs`, async t => {
+    const srv = await server(t, { hasBackgroundWork: () => true });
+    await send(srv, { op: "echo", v: "2" });
+    assert.deepEqual(srv.exits, []);
+    srv.drain(reason);
+    assert.deepEqual(srv.exits, [reason]);
+  });
+}
+
+for (const stale of [false, true]) {
+  test(`looking at jobs does not drain a daemon that has running jobs (${stale ? "stale install" : "version mismatch"})`, async t => {
+    let drained = false;
+    const ops = ["jobStatus", "jobWait", "jobList", "jobCancel", "status"];
+    const handlers = Object.fromEntries([...ops, "ping"].map(op => [op, async () => op]));
+    const srv = await server(t, { handlers, hasBackgroundWork: () => true, isStale: () => stale, onDrain: () => { drained = true; } });
+    const v = stale ? "1" : "2";
+    for (const req of [...ops.map(op => ({ op })), { op: "ping", passive: true }]) {
+      const res = await send(srv, { ...req, v });
+      assert.deepEqual(res, stale ? { status: 0, result: req.op } : { restart: true });
+    }
+    assert.equal(drained, false);
+    await send(srv, { op: "ping", v });
+    assert.equal(drained, true);
+  });
+}
+
+test("a passive ping never drains an idle daemon, and a malformed request never drains a stale one", async t => {
+  let drained = false;
+  const srv = await server(t, { isStale: () => true, onDrain: () => { drained = true; } });
+  assert.deepEqual(await send(srv, { op: "ping", v: "2", passive: true }), { restart: true });
+  assert.equal(JSON.parse(await rawSend(srv, "{")).name, "BadRequest");
+  assert.equal(drained, false);
+});
+
+test("a parseable request without a usable protocol version never drains a daemon running a job", async t => {
+  let drained = false;
+  const srv = await server(t, { isStale: () => true, hasBackgroundWork: () => true, onDrain: () => { drained = true; } });
+  for (const line of ['{"op":"ping"}', '{"op":"deploy","v":2}', '{"op":"jobStatus","v":null}', '{"op":"stop","v":{}}']) {
+    assert.equal(JSON.parse(await rawSend(srv, line)).name, "BadRequest", line);
+  }
+  assert.equal(drained, false);
+  assert.deepEqual(srv.exits, []);
 });

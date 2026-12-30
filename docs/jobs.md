@@ -6,7 +6,8 @@ description: "sfd --async and sfd job: starting deploy, test and plugin operatio
 `--async` starts a `deploy`, `test` or `sfd op` plugin operation in the daemon
 and returns a job ID at once. `sfd job` inspects those jobs. Job records live in the
 daemon's memory. A token-free snapshot is also kept in the runtime directory,
-and a daemon restart drops every job.
+and a daemon restart drops every job record. A restart for a new version lets
+running jobs finish first; see [Daemon lifecycle](#daemon-lifecycle).
 
 ```bash
 sfd deploy -d force-app --async -o my-org        # started job <id>
@@ -25,7 +26,7 @@ sfd job list                                     # all jobs the daemon still rem
 | `sfd op <id> ... --async` | Runs a plugin operation as a job. `--async` with `--plan` is a usage error (exit 2). Direct plugin commands accept `--async` too. |
 | `sfd job status <id>` | Prints the job's status, org, op and latest progress event. Exit 0 when the job is found, whatever its status. |
 | `sfd job wait <id> [--timeout <minutes>]` | Blocks until the job finishes, then prints its result. Exit codes are listed below. |
-| `sfd job cancel <id>` | Cancels a running job. A finished job is reported as already done. |
+| `sfd job cancel <id> [--confirm <hash>]` | Cancels a running job. A finished job is reported as already done. Canceling a deploy job is [gated by policy](#policy-and-approval). |
 | `sfd job list` | Lists the jobs the daemon holds. Takes no arguments. |
 
 `--json` prints the job record or the command's result as JSON. The shape
@@ -80,10 +81,18 @@ A job is `running`, then one of `succeeded`, `failed` or `canceled`.
 | 4 | The job failed with an approval or denial. The job's error carries the approval hash. |
 | other | Failed with the error's own exit code, or 1 when it has none. |
 
-`job status`, `job list` and `job cancel` do not map status to exit codes.
+`job status`, `job list` and `job cancel` do not map status to exit codes,
+except that `job cancel` exits 4 when policy asks for approval or denies it.
 If the daemon is not running, `job status`, `job wait` and `job cancel` print
 `Job not found (daemon not running)` and exit 1. `job list` prints `No jobs.`
 and exits 0.
+
+If the daemon is a different version from the client, these commands do not
+start or replace a daemon. They report the mismatch and exit 3. A daemon with
+running jobs keeps listening; one without drains. Use the version that started
+the job to inspect it, or `sfd stop` to end the daemon and abort its jobs. The
+next command that starts a daemon (such as a query or a deploy) replaces it, and
+its jobs can no longer be looked up.
 
 ### Timeouts
 
@@ -102,6 +111,12 @@ before that check.
 - `deploy --async` and `test --async` run the policy gate before the job is
   created. A refusal or an approval request returns immediately, as with a
   synchronous run.
+- `job cancel` of a running deploy job is an `org-write` against the org the job
+  was started for, so production and unknown orgs ask for approval (exit 4)
+  before `cancelDeploy` is called. The approval request leaves the job running,
+  so it can finish while you decide. Repeating the command with
+  `--confirm <hash>` cancels it if it is still running. Canceling any other job
+  is not checked.
 - `sfd op --async` skips the gate at start. The plugin's own policy check runs
   inside the job. An approval request or denial then makes the job `failed`
   with exit code 4 at `job wait`, not at the `--async` call. Run
@@ -125,23 +140,50 @@ See [safety.md](safety.md) for the effects model and the org-type rules.
   [plugins.md](plugins.md).
 
 A client disconnect does not cancel a job. Only `job cancel`, or the daemon
-ending while the job runs, stops it.
+ending while the job runs, stops it. A deploy job may ask for
+[approval](#policy-and-approval) before it is canceled.
 
 ## Daemon lifecycle
 
 - **Idle timer.** `SFD_IDLE_MINUTES` does not drain the daemon while any job is
   running. The timer re-arms instead.
-- **Stop and version or stale restarts.** `sfd stop`, a restart forced by a
-  protocol change, and a restart forced by a changed `sf` install all drain the
-  daemon once its in-flight requests finish. Running jobs do not hold the drain.
-  Their signals are aborted and they finish as `canceled`, and the daemon does
-  not call the org-side cancel. A deploy or test run keeps going in the org, and
-  the daemon no longer tracks it. Check its status in Salesforce.
-- **Signals.** `SIGTERM` and `SIGINT` behave as for the stop drain above. The
-  10-second deadline in [daemon.md](daemon.md#signals) applies to requests, not
-  to jobs.
-- **`sfd reload`** drops cached orgs and auth state. It does not drain the
-  daemon, so running jobs continue.
+- **Version and stale restarts.** A protocol change or a changed `sf` install
+  drains the daemon, and the drain waits for running jobs for up to 60 minutes.
+  The daemon frees its endpoint at once, so a new daemon can start beside it.
+  The new daemon does not take over or re-query the old one's jobs: once it is
+  running, `job status`, `wait`, `list` and `cancel` cannot see them, and their
+  results cannot be read. The old daemon still completes them, including a
+  deploy's source-tracking update. The two daemons do not share the
+  [project queue](#queue-and-source-tracking), so avoid another deploy or
+  retrieve in the same project until the job has finished in Salesforce.
+- **Looking does not restart.** `job status`, `wait`, `list`, `cancel` and
+  `sfd status` never drain a daemon that has running jobs.
+- **First upgrade.** The guarantee above comes from the daemon, so it does not
+  cover one started by an sfd version without it. Such a daemon drains on the
+  first request from a different version, including a `job` command or
+  `sfd status`, and can lose track of its jobs. Let running jobs finish before
+  you upgrade, or keep using the matching older client until they have.
+- **Drain cap.** Jobs still running after 60 minutes are aborted as for `stop`,
+  even if other requests are still in flight; those requests finish before the
+  daemon exits. A `job wait` still open on an aborted job fails with an `Aborted`
+  error saying the daemon exited before the job finished (exit 1). Work already
+  submitted to the org may still be running. The cap also applies when no job is
+  running but a request is still in flight: after it, that request cannot start
+  a job and fails with `Aborted`.
+- **Stop.** `sfd stop` does not wait for jobs. It aborts their signals and drops
+  them, and the daemon does not call the org-side cancel. A deploy or test run
+  keeps going in the org, and the daemon no longer tracks it. Check its status
+  in Salesforce.
+- **Signals.** `SIGTERM` and `SIGINT` behave as for `stop`, and also end a drain
+  that is waiting for jobs. A draining daemon is no longer reachable by `sfd
+  stop` once a new one has started; signal its process ID, which the daemon log
+  records at startup. The 10-second deadline in [daemon.md](daemon.md#signals)
+  applies to requests, not to jobs.
+- **`sfd start`** leaves a daemon of the same version alone. It replaces a
+  different-version daemon, which drains as for any version restart.
+- **`sfd reload`** drops cached orgs and auth state. Against a daemon of the
+  same version it does not drain, so running jobs continue. Against a different
+  version it drains the old daemon, which waits for its jobs up to the drain cap.
 
 ## Queue and source tracking
 
@@ -160,6 +202,9 @@ See [source-tracking.md](source-tracking.md#serialization).
 - A new built-in operation that should run as a job needs an entry in `ASYNC_OPS` in
   `src/handlers.mjs` and a `run` that honours the job context's `signal`,
   `emit` and `onCancel`. Only deploy registers an org-side cancel today.
+  `cancelTarget` in the store treats a deploy, or any job with a cancel hook, as
+  reaching an org, so registering a hook puts `job cancel` behind the policy.
+  Pass the approved `username` to `jobStore.start` for such a job.
 - Changing the statuses, the expiry, the event cap or the snapshot shape changes
   what `job` commands print and what other tools may read. Update this guide, the
   `job` adapters and `test/jobs.test.mjs` together.

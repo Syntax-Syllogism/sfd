@@ -90,15 +90,16 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
    * @param {string} operation
    * @param {import("./types.js").Request} args
    * @param {string[]} effects
+   * @param {string} [alias] Alias for the policy's org overrides, when it differs from the org to connect to.
    */
-  async function policyGate(operation, args, effects) {
+  async function policyGate(operation, args, effects, alias = args.org) {
     const policy = getPolicy();
     // Default reads need no org lookup; custom read restrictions still apply.
     if (effects[0] !== "read" || Object.values(policy.rules).some(row => row.read !== "allow")) {
       const org = await session.withConn(args.org, (_conn, found) => found, { retry: true });
       const username = org.getUsername();
       const { confirm, op, v, raw, async: _async, ...options } = args;
-      checkPolicy({ operation, username, alias: args.org, options, effects,
+      checkPolicy({ operation, username, alias, options, effects,
         orgType: await session.orgType(args.org, org), policy, runtimeDir: session.runtimeDir(), confirm });
       return username;
     }
@@ -109,7 +110,15 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   // Policy first, then the project queue, then the connection: the order the handlers always used.
   /** @type {(op: BuiltinOp) => Handler} */
   const wrap = op => async (args, transport) => {
-    const checkedUsername = op.policy ? await policyGate(op.name, args, op.effects(args)) : undefined;
+    /** @type {string | undefined} */
+    let checkedUsername;
+    if (op.policyTarget) {
+      const target = op.policyTarget(jobStore, args);
+      // Connect by the recorded username: the job's alias may have been repointed since.
+      if (target) await policyGate(op.name, { ...args, org: target.username ?? target.org }, op.effects(args), target.org);
+    } else if (op.policy) {
+      checkedUsername = await policyGate(op.name, args, op.effects(args));
+    }
     /** @param {import("./jobs.mjs").JobContext} [jobCtx] */
     const execute = jobCtx => {
       /** @type {OpContext} */
@@ -137,7 +146,7 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
       return op.project ? projectQueue(exec, ctx.signal) : exec();
     };
     if (args?.async && ASYNC_OPS.has(op.name)) {
-      return jobStore.start({ op: op.name, org: args.org, run: execute });
+      return jobStore.start({ op: op.name, org: args.org, username: checkedUsername, run: execute });
     }
     return execute();
   };

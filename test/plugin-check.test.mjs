@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -401,23 +401,40 @@ export default {
   assert.ok(!hangTraps.some(f => f.operation === "sample.say"), `late hang activity leaked into sample.say: ${JSON.stringify(hangTraps)}`);
 });
 
-test("CLI plugin check supports --json, --strict, --help and handles echo fixture without hanging", t => {
-  const help = spawnSync(process.execPath, [BIN, "plugin", "check", "--help"], { encoding: "utf8" });
+test("CLI plugin check supports --json, --strict, --help and handles echo fixture without hanging", async t => {
+  const spawnAsync = (args, options = {}) => new Promise(resolve => {
+    const child = spawn(process.execPath, [BIN, ...args], { ...options });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    let timer;
+    if (options.timeout) timer = setTimeout(() => child.kill(), options.timeout);
+    child.on("error", error => { clearTimeout(timer); resolve({ status: null, stdout, stderr, error }); });
+    child.on("close", status => { clearTimeout(timer); resolve({ status, stdout, stderr, error: null }); });
+  });
+  const helpRun = spawnAsync(["plugin", "check", "--help"]);
+  const okRoot = makeCleanPlugin(t);
+  const strictRoot = makeCleanPlugin(t);
+  rmSync(join(strictRoot, "src/sfd/contract.d.ts"));
+  const okRunPromise = spawnAsync(["plugin", "check", okRoot, "--json"]);
+  const strictRunPromise = spawnAsync(["plugin", "check", strictRoot, "--strict"]);
+  // Existing echo fixture contains echo.crash (process.exit) and echo.hang (never resolves).
+  const echoRunPromise = spawnAsync(["plugin", "check", resolve("test/fixtures/plugins/echo"), "--json"], { timeout: 10000 });
+  const help = await helpRun;
   assert.equal(help.status, 0);
   assert.match(help.stdout, /sfd plugin check/);
 
-  const root = makeCleanPlugin(t);
-  const okRun = spawnSync(process.execPath, [BIN, "plugin", "check", root, "--json"], { encoding: "utf8" });
+  const okRun = await okRunPromise;
   assert.equal(okRun.status, 0, okRun.stderr);
   assert.equal(JSON.parse(okRun.stdout).ok, true);
 
-  rmSync(join(root, "src/sfd/contract.d.ts"));
-  const strictRun = spawnSync(process.execPath, [BIN, "plugin", "check", root, "--strict"], { encoding: "utf8" });
+  const strictRun = await strictRunPromise;
   assert.equal(strictRun.status, 1);
   assert.match(strictRun.stdout, /warning \[contract\]/);
 
-  // Existing echo fixture contains echo.crash (process.exit) and echo.hang (never resolves).
-  const echoRun = spawnSync(process.execPath, [BIN, "plugin", "check", resolve("test/fixtures/plugins/echo"), "--json"], { encoding: "utf8", timeout: 10000 });
+  const echoRun = await echoRunPromise;
   assert.equal(echoRun.status, 1);
   const echoReport = JSON.parse(echoRun.stdout);
   assert.ok(echoReport.findings.some(f => f.rule === "runtime-trap" && f.operation === "echo.crash"));

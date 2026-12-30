@@ -107,6 +107,7 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
  * @property {string} op
  * @property {string} [operation]
  * @property {string} [org]
+ * @property {string} [username] Username the start was approved for. Memory only; never summarized or written.
  * @property {JobStatus} status
  * @property {boolean} cancelRequested
  * @property {boolean} explicitCancel
@@ -383,6 +384,8 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
   /** @type {NodeJS.Timeout | undefined} */
   let pruneTimer;
   let closed = false;
+  /** Pending `wait` calls, woken by shutdown because an aborted job may never settle. @type {Set<() => void>} */
+  const shutdownWaiters = new Set();
 
   const writeSnapshot = () => {
     if (closed || !snapshotOwned || !snapshotPath || !runtimeDir) return;
@@ -520,10 +523,14 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
   };
 
   /**
-   * @param {{ op: string, operation?: string, org?: string, run: (ctx: JobContext) => Promise<unknown> }} input
+   * @param {{ op: string, operation?: string, org?: string, username?: string, run: (ctx: JobContext) => Promise<unknown> }} input
    * @returns {{ jobId: string, status: JobStatus, op: string, operation?: string, org?: string, createdAt: string }}
    */
-  const start = ({ op, operation, org, run }) => {
+  const start = ({ op, operation, org, username, run }) => {
+    // A request can get here after shutdown, e.g. once a slow policy check returns.
+    if (closed) {
+      throw Object.assign(new Error("The sfd daemon is exiting, so the job was not started. Run the command again."), { name: "Aborted" });
+    }
     if (prune() > 0) schedulePrune();
     const id = `job-${randomBytes(6).toString("hex")}`;
     const createdAtMs = now();
@@ -538,6 +545,7 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
       op,
       operation,
       org,
+      username,
       status: "running",
       cancelRequested: false,
       explicitCancel: false,
@@ -679,9 +687,13 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
     let timer;
     /** @type {() => void} */
     let onAbort = () => {};
+    /** @type {() => void} */
+    let onShutdown = () => {};
     try {
       const outcome = await new Promise((resolve, reject) => {
         job.done.then(() => resolve("done"));
+        onShutdown = () => resolve("shutdown");
+        shutdownWaiters.add(onShutdown);
         if (timeoutMs !== undefined && Number.isFinite(timeoutMs)) {
           timer = setTimeout(() => resolve("timeout"), timeoutMs);
         }
@@ -690,12 +702,17 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
           signal.addEventListener("abort", onAbort, { once: true });
         }
       });
+      // Shutdown drops the job without a terminal status, so there is no result to report.
+      if (closed && job.status === "running") {
+        throw Object.assign(new Error(`The sfd daemon exited before job ${id} finished. Work already submitted to the org may still be running.`), { name: "Aborted" });
+      }
       if (outcome === "timeout") {
         return { ...detail(job), timedOut: true };
       }
       return detail(job);
     } finally {
       clearTimeout(timer);
+      shutdownWaiters.delete(onShutdown);
       if (emit) job.listeners.delete(onEvent);
       if (signal) signal.removeEventListener("abort", onAbort);
     }
@@ -734,6 +751,19 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
     return { job: summarize(job), canceled: true, alreadyDone: false };
   };
 
+  /**
+   * The org that canceling this job would reach, or undefined when the cancel stays local.
+   * A deploy counts before it has registered its hook, because it may already be submitted.
+   * @param {string} id
+   * @returns {{ org?: string, username?: string } | undefined}
+   */
+  const cancelTarget = id => {
+    const job = jobs.get(id);
+    if (!job || job.status !== "running") return undefined;
+    if (job.op !== "deploy" && !job.cancelHook && !job.cancelPromise) return undefined;
+    return { org: job.org, username: job.username };
+  };
+
   /** @returns {number} */
   const activeCount = () => {
     let count = 0;
@@ -752,6 +782,7 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
       }
     }
     jobs.clear();
+    for (const wake of shutdownWaiters) wake();
     if (snapshotOwned) {
       snapshotOwned = false;
       snapshotReleased = true;
@@ -759,5 +790,5 @@ export function createJobStore({ runtimeDir, deferSnapshot = false, now = () => 
     }
   };
 
-  return { start, get, list, wait, cancel, prune, activeCount, activateSnapshot, releaseSnapshot, shutdown, snapshotPath };
+  return { start, get, list, wait, cancel, cancelTarget, prune, activeCount, activateSnapshot, releaseSnapshot, shutdown, snapshotPath };
 }

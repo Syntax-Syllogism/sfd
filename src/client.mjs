@@ -7,6 +7,7 @@ import { paths } from "./paths.mjs";
 import {
   MAX_AUTH_LINE_BYTES,
   PipeAuthError,
+  acquireStartLock,
   formatClientHello,
   formatClientProof,
   generateNonce,
@@ -16,8 +17,11 @@ import {
 import { PROTOCOL } from "./version.mjs";
 
 export { VERSION } from "./version.mjs";
+export const SPAWN_LOCK_FILE = "sfd.spawn.lock";
 
 export class DaemonError extends Error {}
+/** An `autoStart: false` call reached a daemon of another version, which it may not replace. */
+export class VersionMismatchError extends DaemonError {}
 
 /** @typedef {import("./types.js").Request} Request */
 /** @typedef {import("./types.js").Response} Response */
@@ -180,24 +184,243 @@ export function startDaemon(env = process.env) {
   });
   child.unref();
   closeSync(out);
+  return child;
 }
 
 /**
- * @param {string} socket
- * @param {number} timeoutMs
- * @param {string} [pipeFile]
+ * Read a Windows pipe endpoint, retrying transient ACL command failures after
+ * 50 ms. Guarantees at least one retry even if `deadline` has already passed
+ * (a single ACL command can take 30 s), and continues retrying only while
+ * inside `deadline`. Non-transient errors (such as ACL verdicts or ENOENT)
+ * are thrown immediately.
+ * @param {string} pipeFile
+ * @param {{ deadline: number, readEndpoint?: (pipeFile: string) => import("./pipe-auth.mjs").PipeEndpoint | Promise<import("./pipe-auth.mjs").PipeEndpoint> }} options
+ * @returns {Promise<import("./pipe-auth.mjs").PipeEndpoint>}
  */
-async function waitForSocket(socket, timeoutMs, pipeFile) {
-  const deadline = Date.now() + timeoutMs;
+export async function readEndpointRetrying(pipeFile, { deadline, readEndpoint = readPipeEndpoint }) {
+  let retries = 0;
   for (;;) {
     try {
-      const target = pipeFile ? readPipeEndpoint(pipeFile) : undefined;
-      return await send(target ? target.pipe : socket, { op: "ping", v: PROTOCOL }, Math.max(1, Math.min(3000, deadline - Date.now())), undefined, target ? { secret: target.secret } : undefined);
+      return await readEndpoint(pipeFile);
+    } catch (e) {
+      const transient = e instanceof PipeAuthError && e.transient === true;
+      if (!transient || (retries >= 1 && Date.now() >= deadline)) throw e;
+      await new Promise(r => setTimeout(r, 50));
+      // An optional retry must not start once the backoff has crossed the deadline.
+      if (retries >= 1 && Date.now() >= deadline) throw e;
+      retries++;
+    }
+  }
+}
+
+/**
+ * @typedef {{
+ *   exitCode?: number | null,
+ *   signalCode?: NodeJS.Signals | null,
+ *   on?: (event: string, listener: (...args: any[]) => void) => unknown,
+ *   off?: (event: string, listener: (...args: any[]) => void) => unknown,
+ *   removeListener?: (event: string, listener: (...args: any[]) => void) => unknown
+ * }} SpawnedChild
+ */
+
+/** @param {SpawnedChild | void} child */
+function watchChild(child) {
+  /** @type {{ failed: boolean, code: number | null, signal: NodeJS.Signals | null, error: unknown }} */
+  const state = { failed: false, code: null, signal: null, error: undefined };
+  /** @type {(() => void) | undefined} */
+  let onWake;
+  const notify = () => {
+    const wake = onWake;
+    onWake = undefined;
+    wake?.();
+  };
+  // Settles only for a spawn error, a signal or a non-zero exit. After exit code
+  // 0 a daemon may still be answering, so a pending probe is left to finish.
+  /** @type {() => void} */
+  let interrupt = () => {};
+  /** @type {Promise<undefined>} */
+  const unsuccessful = new Promise(resolve => { interrupt = () => resolve(undefined); });
+  /** @param {unknown} err */
+  const onError = err => {
+    if (state.failed) return;
+    state.failed = true;
+    state.error = err;
+    interrupt();
+    notify();
+  };
+  /** @param {number | null} code @param {NodeJS.Signals | null} signal */
+  const onExit = (code, signal) => {
+    if (state.failed) return;
+    state.failed = true;
+    state.code = code;
+    state.signal = signal;
+    if (code !== 0) interrupt();
+    notify();
+  };
+  if (child && typeof child === "object") {
+    if (child.exitCode !== undefined && child.exitCode !== null) {
+      state.failed = true;
+      state.code = child.exitCode;
+      if (state.code !== 0) interrupt();
+    } else if (child.signalCode !== undefined && child.signalCode !== null) {
+      state.failed = true;
+      state.signal = child.signalCode;
+      interrupt();
+    } else if (typeof child.on === "function") {
+      child.on("error", onError);
+      child.on("exit", onExit);
+    }
+  }
+  return {
+    state,
+    unsuccessful,
+    /** @param {number} ms */
+    sleep: ms => new Promise(resolve => {
+      if (state.failed) { resolve(undefined); return; }
+      const timer = setTimeout(() => {
+        onWake = undefined;
+        resolve(undefined);
+      }, ms);
+      onWake = () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      };
+    }),
+    dispose: () => {
+      onWake = undefined;
+      if (!child || typeof child !== "object") return;
+      const remove = typeof child.off === "function" ? child.off : child.removeListener;
+      if (typeof remove === "function") {
+        remove.call(child, "error", onError);
+        remove.call(child, "exit", onExit);
+      }
+    },
+    toError: () => {
+      if (state.error !== undefined) {
+        const msg = state.error instanceof Error ? state.error.message : String(state.error);
+        return new DaemonError(`sfd daemon failed to start (${msg}); see sfd.boot.log in the runtime directory.`, { cause: state.error });
+      }
+      const reason = state.signal ? `signal ${state.signal}` : `code ${state.code}`;
+      return new DaemonError(`sfd daemon exited before starting (${reason}); see sfd.boot.log in the runtime directory.`);
+    }
+  };
+}
+
+/**
+ * Ensure a daemon matching `PROTOCOL` is running, coordinating concurrent
+ * callers through `sfd.spawn.lock` so only one spawns at a time while others
+ * poll the endpoint concurrently and take over if the holder frees the lock or dies.
+ * @param {{ dir: string, socket: string, pipeFile?: string }} runtimePaths
+ * @param {number} timeoutMs
+ * @param {{
+ *   env?: NodeJS.ProcessEnv,
+ *   spawnDaemon?: (env: NodeJS.ProcessEnv) => SpawnedChild | void,
+ *   readEndpoint?: (pipeFile: string) => import("./pipe-auth.mjs").PipeEndpoint | Promise<import("./pipe-auth.mjs").PipeEndpoint>,
+ *   ping?: (socket: string, req: Request, timeoutMs: number, auth?: { secret: string }) => Promise<Response>,
+ *   pollMs?: number
+ * }} [options]
+ */
+export async function ensureDaemon(runtimePaths, timeoutMs, {
+  env = process.env,
+  spawnDaemon = startDaemon,
+  readEndpoint = readPipeEndpoint,
+  ping = (socket, req, pingTimeoutMs, auth) => send(socket, req, pingTimeoutMs, undefined, auth),
+  pollMs = 50
+} = {}) {
+  const lockPath = join(runtimePaths.dir, SPAWN_LOCK_FILE);
+  const deadline = Date.now() + timeoutMs;
+
+  /**
+   * @returns {Promise<{ response: Response } | { error: unknown }>}
+   */
+  const probeOnce = async () => {
+    try {
+      const target = runtimePaths.pipeFile
+        ? await readEndpointRetrying(runtimePaths.pipeFile, { deadline, readEndpoint })
+        : undefined;
+      const pingTimeoutMs = target ? 3_000 : Math.max(1, Math.min(3_000, deadline - Date.now()));
+      const res = await ping(
+        target ? target.pipe : runtimePaths.socket,
+        { op: "ping", v: PROTOCOL },
+        pingTimeoutMs,
+        target ? { secret: target.secret } : undefined
+      );
+      if (res && typeof res === "object" && "restart" in res && res.restart) {
+        return { error: new Error("daemon restarting") };
+      }
+      return { response: res };
     } catch (e) {
       if (e instanceof PipeAuthError || e?.name === "PipeAuthError") throw asDaemonAuthError(e);
-      if (Date.now() > deadline) throw new DaemonError(`sfd did not start within ${timeoutMs} ms (${e.code ?? e.message}); see sfd.boot.log in the runtime directory.`);
-      await new Promise(r => setTimeout(r, 50));
+      return { error: e };
     }
+  };
+
+  /** @param {unknown} err */
+  const timeoutError = err => {
+    const e = /** @type {NodeJS.ErrnoException & { message?: string }} */ (err);
+    return new DaemonError(`sfd did not start within ${timeoutMs} ms (${e?.code ?? e?.message ?? "still starting"}); see sfd.boot.log in the runtime directory.`);
+  };
+
+  /** @type {unknown} */
+  let lastError;
+  let probed = false;
+  for (;;) {
+    if (probed && Date.now() >= deadline) throw timeoutError(lastError);
+
+    /** @type {import("./pipe-auth.mjs").LockHandle | undefined} */
+    let lock;
+    try {
+      lock = await acquireStartLock(lockPath, 0);
+    } catch (e) {
+      if (/** @type {NodeJS.ErrnoException} */ (e)?.code !== "ELOCKTIMEOUT") throw e;
+    }
+
+    if (lock) {
+      /** @type {ReturnType<typeof watchChild> | undefined} */
+      let watcher;
+      try {
+        if (probed && Date.now() >= deadline) throw timeoutError(lastError);
+        // Another caller may have finished starting the daemon before we won the lock.
+        probed = true;
+        const initial = await probeOnce();
+        if ("response" in initial) return initial.response;
+        lastError = initial.error;
+        if (Date.now() >= deadline) throw timeoutError(lastError);
+
+        watcher = watchChild(spawnDaemon(env));
+        const activeWatcher = watcher;
+
+        for (;;) {
+          if (activeWatcher.state.failed) break;
+          if (Date.now() >= deadline) throw timeoutError(lastError);
+          // A failed child must not keep the lock until a pending probe returns.
+          const check = await Promise.race([probeOnce(), activeWatcher.unsuccessful]);
+          if (check === undefined) break;
+          if ("response" in check) return check.response;
+          lastError = check.error;
+          if (activeWatcher.state.failed) break;
+          if (Date.now() >= deadline) throw timeoutError(lastError);
+          await activeWatcher.sleep(pollMs);
+        }
+        // Exit 0 is not a failed start: the child lost the election to a live
+        // daemon, or idle-exited before this caller reached it. Release the lock
+        // and carry on below, so a later pass can spawn again before the deadline.
+        if (activeWatcher.state.code !== 0) throw activeWatcher.toError();
+      } finally {
+        watcher?.dispose();
+        lock.release();
+      }
+    }
+
+    // Waiter path, also taken after a child exits 0: never spawn while the lock
+    // is held, and do not queue on the lock to probe. Loop back so we take over if the holder releases or dies.
+    if (probed && Date.now() >= deadline) throw timeoutError(lastError);
+    probed = true;
+    const check = await probeOnce();
+    if ("response" in check) return check.response;
+    lastError = check.error;
+    if (Date.now() >= deadline) throw timeoutError(lastError);
+    await new Promise(r => setTimeout(r, pollMs));
   }
 }
 
@@ -212,7 +435,7 @@ async function waitForSocket(socket, timeoutMs, pipeFile) {
  * @property {number} [defaultWaitMinutes]
  */
 
-// Send one request, starting the daemon if needed and replacing it once on a version mismatch.
+// Send one request. With `autoStart`, start the daemon if needed and replace it on a version mismatch.
 /**
  * @param {string} op
  * @param {Record<string, unknown> & { waitMinutes?: number }} [args]
@@ -237,7 +460,7 @@ export async function call(op, args = {}, { env = process.env, autoStart = true,
         /** @type {import("./pipe-auth.mjs").PipeEndpoint} */
         let endpoint;
         try {
-          endpoint = readPipeEndpoint(p.pipeFile);
+          endpoint = await readEndpointRetrying(p.pipeFile, { deadline: Date.now() + startTimeoutMs });
         } catch (e) {
           if (e instanceof PipeAuthError) throw asDaemonAuthError(e);
           if (e.code === "ENOENT" && autoStart && !migratedLegacy && p.legacySocket) {
@@ -253,25 +476,30 @@ export async function call(op, args = {}, { env = process.env, autoStart = true,
       }
     } catch (e) {
       if (!autoStart || !["ENOENT", "ECONNREFUSED"].includes(e.code)) throw e;
-      startDaemon(env);
-      await waitForSocket(p.socket, startTimeoutMs, p.pipeFile);
+      await ensureDaemon(p, startTimeoutMs, { env });
       continue;
     }
     // Without strictNullChecks, `!res.restart` does not narrow the union.
     if (!res.restart) return /** @type {import("./types.js").OkResponse | import("./types.js").ErrorResponse} */ (res);
+    if (!autoStart) {
+      throw new VersionMismatchError("Version mismatch: the running sfd daemon is a different version from this client. The request did not run and no daemon was started. Any running jobs stay in the old daemon; the next command that starts a daemon replaces it, and those jobs can then no longer be looked up. `sfd stop` ends the old daemon now and aborts them.");
+    }
     // The old daemon is draining and has freed the socket path; start ours.
-    startDaemon(env);
-    await waitForSocket(p.socket, startTimeoutMs, p.pipeFile);
+    await ensureDaemon(p, startTimeoutMs, { env });
   }
   throw new DaemonError("sfd kept asking for a restart; run `sfd stop` and retry.");
 }
 
-/** @param {NodeJS.ProcessEnv} [env] */
+/**
+ * Whether a daemon of any version answers. The ping is passive, so asking never drains it.
+ * @param {NodeJS.ProcessEnv} [env]
+ */
 export async function isRunning(env = process.env) {
   try {
-    await call("ping", {}, { env, autoStart: false, health: true });
+    await call("ping", { passive: true }, { env, autoStart: false, health: true });
     return true;
   } catch (e) {
+    if (e instanceof VersionMismatchError) return true;
     if (["ENOENT", "ECONNREFUSED"].includes(e.code)) return false;
     throw e;
   }

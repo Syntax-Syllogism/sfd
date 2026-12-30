@@ -11,13 +11,14 @@ export default {
   agentGroup: "agents",
   targetOrg: false,
   json: true,
+  confirm: true,
   async run({ values, rest }) {
     if (rest.length !== 1) throw new UsageError("job cancel needs exactly one job id.");
     const { call } = await import("../client.mjs");
     /** @type {any} */
     let res;
     try {
-      res = await call(this.op, { id: rest[0] }, { autoStart: false });
+      res = await call(this.op, { id: rest[0], ...(values.confirm !== undefined ? { confirm: values.confirm } : {}) }, { autoStart: false });
     } catch (e) {
       if (["ENOENT", "ECONNREFUSED"].includes(/** @type {any} */ (e)?.code)) {
         const msg = `Job not found (daemon not running): ${rest[0]}`;

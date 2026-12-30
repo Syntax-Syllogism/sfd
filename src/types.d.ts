@@ -147,8 +147,11 @@ export interface JobListArgs extends Request { op: "jobList"; }
 
 /** The current user, as the TraceFlag setup needs it. */
 export interface TraceUser { id: string; username: string; }
-/** A TraceFlag setup result: whether sfd found, extended or created the flag. */
-export interface Trace { action: string; id: string; expires: string; }
+/**
+ * A TraceFlag setup result: whether sfd found, extended or created the flag, or skipped
+ * the write. `notice` says why the flag does not cover the whole time needed.
+ */
+export interface Trace { action: string; id?: string; expires: string; notice?: string; }
 export interface GlobalSObject { name: string; label: string; keyPrefix: string | null; queryable: boolean; }
 export interface GlobalDescribe { sobjects: GlobalSObject[]; byPrefix: Map<string, GlobalSObject[]>; }
 export interface MetadataTypeInfo { name: string; inFolder: boolean; children: string[]; }
@@ -175,7 +178,7 @@ export interface OrgSession {
   clearImpact(alias: string | undefined, username?: string): void;
   clearDescribes(alias: string | undefined, username?: string): void;
   metadataTypes(alias: string | undefined, conn: SfConnection): Promise<{ types: MetadataTypeInfo[]; apiVersion: string; cached: boolean }>;
-  traceFor(conn: SfConnection, alias: string | undefined, user: TraceUser, noTrace: boolean | undefined): Promise<(Trace & { username: string }) | undefined> | undefined;
+  traceFor(conn: SfConnection, alias: string | undefined, user: TraceUser, noTrace: boolean | undefined, waitMinutes?: number): Promise<(Trace & { username: string }) | undefined> | undefined;
   invalidate(scope: "all" | { alias?: string; username?: string }, observedStamp?: string): Promise<void>;
   refreshIfAuthChanged(): Promise<void>;
   runtimeDir(): string;
@@ -241,6 +244,11 @@ export interface BuiltinOp<A = any> {
   policy: boolean;
   /** False for operations that run without a connection. Defaults to true. */
   needsOrg?: boolean;
+  /**
+   * For a gated operation whose org is not `args.org`: the org to gate against,
+   * or undefined when this request reaches no org and needs no policy check.
+   */
+  policyTarget?(jobs: ReturnType<typeof import("./jobs.mjs").createJobStore>, args: A): { org?: string; username?: string } | undefined;
   run(ctx: OpContext, args: A): Promise<unknown>;
 }
 

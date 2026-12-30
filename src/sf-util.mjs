@@ -95,19 +95,51 @@ export async function afterTrace(trace, fn) {
   }
 }
 
+const TRACE_FLAG_MS = 30 * 60000;
+const TRACE_MARGIN_MS = 5 * 60000;
+// The shortest window worth writing before a scheduled TraceFlag takes over.
+const TRACE_MIN_WINDOW_MS = 60000;
+// The Tooling API requires ExpirationDate to be under 24 hours after StartDate.
+const TRACE_MAX_MS = 24 * 3600000 - 60000;
+
+/**
+ * The time a TraceFlag must have left for a call that may wait `waitMinutes`.
+ * @param {number} [waitMinutes]
+ */
+export const traceNeededMs = (waitMinutes = 0) => Math.min(waitMinutes * 60000 + TRACE_MARGIN_MS, TRACE_MAX_MS);
+
 /**
  * @param {SfConnection} conn
  * @param {string} userId
+ * @param {number} [waitMinutes] How long the caller's work may wait before it writes its log.
  * @returns {Promise<Trace>}
  */
-export async function ensureTrace(conn, userId) {
+export async function ensureTrace(conn, userId, waitMinutes) {
   const now = Date.now();
+  const neededMs = traceNeededMs(waitMinutes);
+  const activeFor = (/** @type {Record<string, any>} */ f, /** @type {number} */ ms) => Date.parse(f.StartDate) <= now && Date.parse(f.ExpirationDate) > now + ms;
   const flags = await conn.tooling.query(`SELECT Id, ExpirationDate, StartDate FROM TraceFlag WHERE TracedEntityId = ${soqlString(userId)} AND LogType = 'DEVELOPER_LOG'`);
-  const flag = flags.records.find(f => Date.parse(f.StartDate) <= now && Date.parse(f.ExpirationDate) > now + 300000) ?? flags.records[0];
-  if (flag && Date.parse(flag.StartDate) <= now && Date.parse(flag.ExpirationDate) > now + 300000) {
+  // A flag that has not started is scheduled: never move it, and end our window before it,
+  // because Salesforce rejects overlapping windows.
+  const scheduled = flags.records.filter(f => Date.parse(f.StartDate) > now);
+  const movable = flags.records.filter(f => !scheduled.includes(f));
+  // Extend the active flag before any other: moving another one over its window is rejected.
+  const flag = movable.find(f => activeFor(f, neededMs)) ?? movable.find(f => activeFor(f, 0)) ?? movable[0];
+  if (flag && activeFor(flag, neededMs)) {
     return { action: "existing", id: flag.Id, expires: flag.ExpirationDate };
   }
-  const dates = { StartDate: new Date(now).toISOString(), ExpirationDate: new Date(now + 1800000).toISOString() };
+  const scheduledStart = Math.min(...scheduled.map(f => Date.parse(f.StartDate)));
+  const end = Math.min(now + Math.max(TRACE_FLAG_MS, neededMs), scheduledStart - 1000);
+  const notice = end < now + neededMs
+    ? `Partial debug log coverage: a DEVELOPER_LOG TraceFlag is scheduled from ${new Date(scheduledStart).toISOString()} and was left unchanged, so logs may be missing.`
+    : undefined;
+  if (notice) {
+    if (flag && activeFor(flag, 0) && Date.parse(flag.ExpirationDate) >= end) {
+      return { action: "existing", id: flag.Id, expires: flag.ExpirationDate, notice };
+    }
+    if (end < now + TRACE_MIN_WINDOW_MS) return { action: "skipped", expires: new Date(now).toISOString(), notice };
+  }
+  const dates = { StartDate: new Date(now).toISOString(), ExpirationDate: new Date(end).toISOString() };
   let result;
   if (flag) {
     result = await conn.tooling.sobject("TraceFlag").update({ Id: flag.Id, ...dates });
@@ -124,7 +156,7 @@ export async function ensureTrace(conn, userId) {
     result = await conn.tooling.sobject("TraceFlag").create({ TracedEntityId: userId, LogType: "DEVELOPER_LOG", DebugLevelId: levelId, ...dates });
   }
   if (!result.success) throw new Error(`Cannot enable debug logging: ${JSON.stringify(result.errors)}`);
-  return { action: flag ? "extended" : "created", id: flag?.Id ?? result.id, expires: dates.ExpirationDate };
+  return { action: flag ? "extended" : "created", id: flag?.Id ?? result.id, expires: dates.ExpirationDate, ...(notice ? { notice } : {}) };
 }
 
 /**

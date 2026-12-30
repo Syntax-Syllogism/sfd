@@ -29,7 +29,7 @@ export const EFFECTS = Object.freeze({
   listMetadataTypes: read, listMetadata: read,
   deploy: orgWrite, retrieve: localWrite, tracking: read,
   logs: read, logGet: read, test: read,
-  jobStatus: read, jobWait: read, jobCancel: read, jobList: read
+  jobStatus: read, jobWait: read, jobCancel: orgWrite, jobList: read
 });
 
 /**

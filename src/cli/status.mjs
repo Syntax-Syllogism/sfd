@@ -11,12 +11,20 @@ export default {
   targetOrg: false,
   health: true,
   async run({ values }) {
-    const { call, isRunning, VERSION } = await import("../client.mjs");
+    const { call, VERSION } = await import("../client.mjs");
     const { paths } = await import("../paths.mjs");
     const p = paths();
-    if (!(await isRunning())) { print(values.json ? { running: false } : "sfd not running"); return 0; }
+    const stopped = () => { print(values.json ? { running: false } : "sfd not running"); return 0; };
+    // No probe first: a daemon that predates passive pings drains on the first mismatched
+    // request, so that request has to be the one whose mismatch is reported.
     /** @type {any} */
-    const res = await call(this.op, {}, { autoStart: false, health: this.health });
+    let res;
+    try {
+      res = await call(this.op, {}, { autoStart: false, health: this.health });
+    } catch (e) {
+      if (["ENOENT", "ECONNREFUSED"].includes(/** @type {any} */ (e)?.code)) return stopped();
+      throw e;
+    }
     const endpoint = typeof res.result?.socket === "string"
       ? res.result.socket
       : p.pipeFile ? (await import("../pipe-auth.mjs")).readPipeEndpoint(p.pipeFile).pipe : p.socket;

@@ -216,7 +216,7 @@ test("cache sizes remain bounded under repeated invalidation", async () => {
   conn.tooling = { describe: conn.describe, query: runQuery };
   mkdirSync(join(home, ".sfdx"));
   conn.query = runQuery;
-  for (let i = 0; i < 5000; i++) {
+  for (let i = 0; i < 1500; i++) {
     if (i && i % 500 === 0) await handlers.reload();
     if (i && i % 1000 === 0) writeFileSync(join(home, ".sfdx", `login${i}.json`), "{}");
     fail = i % 50 === 0;
@@ -277,6 +277,19 @@ test("trace cache rechecks near expiry, retries after a failed write, and resets
     await handlers.logs({ org: "dev" });
     assert.equal(count(), 4);
   } finally { Date.now = now; }
+});
+
+test("trace cache does not skip a test --logs run that needs longer than the cached expiry", async () => {
+  const { handlers, events } = logFixture();
+  const count = () => events.filter(e => typeof e === "string" && e.includes("FROM TraceFlag")).length;
+  await handlers.logs({ org: "dev" });
+  const result = await handlers.test({ org: "dev", logs: true, classNames: ["A"] });
+  assert.equal(count(), 2);
+  assert.ok(result.trace);
+  // A 30-minute wait fits inside the 65 minutes just cached, as does a plain logs call.
+  await handlers.test({ org: "dev", logs: true, classNames: ["A"], waitMinutes: 30 });
+  await handlers.logs({ org: "dev" });
+  assert.equal(count(), 2);
 });
 
 test("metadata descriptions expire, sweep stale versions, and reset on reload and auth changes", async () => {

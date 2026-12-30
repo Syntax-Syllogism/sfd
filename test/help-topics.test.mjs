@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { COMMANDS } from "../src/commands.mjs";
 import { assertManualMappings, extractSection, listGuides, parseFrontmatter, renderCommandManual, renderGuide } from "../src/help-topics.mjs";
 
@@ -68,4 +71,17 @@ test("guides read their title and description from frontmatter and skip the docs
   assert.match(renderGuide("source-tracking"), /^# Source tracking, retrieve and deploy\n\n(?!---)/);
   assert.equal(parseFrontmatter("---\ntitle: \"A: b\"\ndescription: Hi.\n---\n\nBody").data.title, "A: b");
   assert.deepEqual(parseFrontmatter("# No frontmatter").data, {});
+});
+
+test("guide descriptions fall back to the first paragraph after the title", () => {
+  const docsDir = fileURLToPath(new URL("../docs/", import.meta.url));
+  const name = `zz-first-paragraph-${process.pid}`;
+  const file = join(docsDir, `${name}.md`);
+  writeFileSync(file, "---\ntitle: ZZ probe\n---\n\n   \n\nFirst real paragraph.\n\nSecond paragraph.\n");
+  try {
+    const guide = listGuides().find(item => item.name === name);
+    assert.deepEqual(guide, { name, title: "ZZ probe", description: "First real paragraph." });
+  } finally {
+    rmSync(file, { force: true });
+  }
 });

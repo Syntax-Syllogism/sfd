@@ -13,7 +13,7 @@ export function createHandlers(root, { supervisor, jobs = createJobStore() } = {
     if (metadata?.includes("ApexClass:Slow")) {
       emit?.({ event: "progress", phase: "InProgress", done: 1, total: 2, message: "deploying" });
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(resolve, 10_000);
+        const timer = setTimeout(resolve, 120_000);
         const onAbort = () => { clearTimeout(timer); reject(Object.assign(new Error("Client disconnected; stopped waiting"), { name: "Aborted" })); };
         if (signal?.aborted) onAbort();
         else signal?.addEventListener("abort", onAbort, { once: true });
@@ -122,7 +122,8 @@ export function createHandlers(root, { supervisor, jobs = createJobStore() } = {
       return { ...args, local: [], remote: [], conflicts: [] };
     },
     logs: async args => ({ ...args, records: [{ Id: "07L000000000001", StartTime: "2026-10-22T14:02:11.000Z", Operation: "test", Status: "Success", LogLength: 2048, DurationMilliseconds: 30 }],
-      trace: args.noTrace ? undefined : { username: "agent", id: "7tf", expires: "2026-10-22T14:32:11.000Z" } }),
+      trace: args.noTrace ? undefined : args.user === "scheduled" ? { username: "agent", action: "skipped", expires: "2026-10-22T14:02:11.000Z", notice: "Partial debug log coverage: scheduled." }
+        : { username: "agent", id: "7tf", expires: "2026-10-22T14:32:11.000Z" } }),
     logGet: async args => {
       if (args.id === "missing") throw Object.assign(new Error("No debug logs found."), {
         trace: { username: "agent", id: "7tf", expires: "2026-10-22T14:32:11.000Z" }

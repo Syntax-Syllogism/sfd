@@ -59,7 +59,7 @@ version.
 | `sfd discover [--since 30d] [--agent claude\|codex\|gemini]… [--project <path>] [--top 10] [--all] [--json] [-h\|--help]` | Report missed sfd opportunities and adoption from local agent transcripts. See [docs/discover.md](docs/discover.md) | |
 | `sfd op <id> [--options-json <json\|@file\|->] [--plan] [--async]` | Run a plugin operation or preview its plan; `--quiet` suppresses progress | |
 | `sfd plugin list [--json]` | Plugins, operations, effects and worker memory | |
-| `sfd job status <id> \| wait <id> [--timeout <min>] \| cancel <id> \| list` | Inspect, wait on, cancel or list background jobs started with `--async` (24 h retention after completion; daemon memory + `jobs.json` snapshot). [Background jobs](docs/jobs.md) | |
+| `sfd job status <id> \| wait <id> [--timeout <min>] \| cancel <id> [--confirm <hash>] \| list` | Inspect, wait on, cancel or list background jobs started with `--async` (24 h retention after completion; daemon memory + `jobs.json` snapshot). [Background jobs](docs/jobs.md) | |
 | `sfd plugin init [<plugin-root>] [--ops <id,…>] [--write]` | Draft a plugin's `cli.json` from its operations and oclif manifest; review notes go to stderr. See [plugin command tables](#plugin-command-tables) | |
 | `sfd plugin check [<plugin-root>] [--strict] [--json]` | Validate a plugin's manifest, `cli.json`, contract hash and operations against the v0 contract; `--strict` also fails on warnings. See [plugins](docs/plugins.md) | |
 | `sfd plugin parity <cliId> [-o <org>] [--root <plugin-root>] [--json] [-- <flags>]` | Compare `sf <cliId> --json` with the sfd plugin result for the same inputs. Both sides run against the org. See [plugins](docs/plugins.md) | |
@@ -158,14 +158,17 @@ log is `sfd.log` in the same directory; `sfd status` prints its path and any las
 The daemon exits on its own when:
 
 - it has been idle for 60 minutes (`SFD_IDLE_MINUTES` overrides),
-- a client with different sfd code connects (including lifecycle commands;
-  the protocol version includes the source mtime, so an upgrade or local edit
-  takes effect on the next call), or
+- a client with different sfd code connects (the protocol version includes the
+  source mtime, so an upgrade or local edit takes effect on the next call that
+  starts a daemon), or
 - the `sf` install changes (an `sf update` rewrites its `package.json`).
 
 In each case it stops accepting connections at once, finishes in-flight
 requests (a running deploy or test run is not cut off), and the next call
-starts a fresh daemon.
+starts a fresh daemon. After a version or `sf` change it also lets running
+`--async` jobs finish, for up to 60 minutes, though they can no longer be looked
+up once a new daemon has started. See
+[docs/jobs.md](docs/jobs.md#daemon-lifecycle).
 
 `SIGTERM` or `SIGINT` (Ctrl-C) takes the same path: in-flight requests get up to
 10 seconds to finish, then the daemon removes its socket and pid file and exits.
@@ -181,9 +184,9 @@ backoff. Writes, `apex` and `retrieve` are not retried after they start; the err
 says the change may or may not have applied. See
 [docs/safety.md](docs/safety.md#session-expiry) and
 [docs/request-limits.md](docs/request-limits.md). Run `sfd reload` if org state
-still looks stale. Lifecycle commands replace an
-older daemon before reporting it as running or reloading it; `stop` shuts
-it down even if its protocol differs.
+still looks stale. `status` and the `job` commands never
+replace a daemon of another version; they report the mismatch. `reload` drains
+it, and `stop` shuts it down even if its protocol differs.
 
 ## Behavior notes
 
@@ -217,7 +220,11 @@ it down even if its protocol differs.
 
 `logs`, `logs get` and `test --logs` create or extend the current user's
 developer TraceFlag for 30 minutes when it is missing, expired or has less than
-five minutes left, and print one notice on stderr when they do. `--no-trace`
+five minutes left, and print one notice on stderr when they do. `test --logs`
+needs the flag to last the `--wait` minutes (default 60) plus five, up to just
+under 24 hours, and extends it that far before the run. A TraceFlag scheduled
+to start sooner is left unchanged; the window ends before it and sfd prints a
+partial-coverage notice. `--no-trace`
 skips that setup. `logs --user` only filters the list. Setup needs Tooling API
 permission to manage TraceFlag and DebugLevel records. The TraceFlag rules,
 filtered output format and `test --logs` behavior are in

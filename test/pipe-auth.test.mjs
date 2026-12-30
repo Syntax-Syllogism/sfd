@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  AclCommandError,
   MAX_AUTH_LINE_BYTES,
   PIPE_AUTH_FILE,
   PIPE_AUTH_VERSION,
@@ -403,6 +405,43 @@ test("writePipeEndpoint restricts ACL before writing secret bytes and cleans up 
   }), new RegExp(`owned by ${OTHER_SID}`));
   assert.equal(existsSync(pipeFile3), false);
   assert.deepEqual(readdirSync(dir).sort(), [PIPE_AUTH_FILE, "sfd2.pipe.json"]);
+
+  // Publishing applies the ACL once and verifies the final SDDL once (no pre-read).
+  const pipeFile4 = join(dir, "sfd4.pipe.json");
+  /** @type {string[]} */
+  const order = [];
+  writePipeEndpoint(pipeFile4, endpoint, {
+    dir,
+    restrictAcl: true,
+    aclOps: {
+      getUserSid: () => USER_SID,
+      applyAcl: () => { order.push("apply"); },
+      readSddl: () => {
+        order.push("read");
+        return `O:${USER_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${USER_SID})`;
+      }
+    }
+  });
+  assert.deepEqual(order, ["apply", "read"]);
+
+  // A bad final SDDL (e.g. unprotected or granting access to another principal) still rejects.
+  const pipeFile5 = join(dir, "sfd5.pipe.json");
+  for (const badSddl of [
+    `O:${USER_SID}D:AI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${USER_SID})`,
+    `O:${USER_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;BU)`,
+    `O:${USER_SID}D:`
+  ]) {
+    assert.throws(() => writePipeEndpoint(pipeFile5, endpoint, {
+      dir,
+      restrictAcl: true,
+      aclOps: {
+        getUserSid: () => USER_SID,
+        applyAcl: () => {},
+        readSddl: () => badSddl
+      }
+    }));
+    assert.equal(existsSync(pipeFile5), false);
+  }
 });
 
 test("writePipeEndpoint and readPipeEndpoint detect pathname substitution and preserve fd identity", t => {
@@ -541,6 +580,41 @@ test("Windows ancestor namespace verification accepts standard roots and refuses
     }
   }), /ancestor C:\\Users\\alice\\link is a symbolic link or reparse point/);
   assert.equal(applyCalls, 0);
+
+  // Combined readChainAndSid returns the user SID so getUserSid (whoami) is not called.
+  let getUserSidCalls = 0;
+  ensureTrustedWindowsNamespace("C:\\Users\\alice\\AppData\\Local\\sfd", {
+    ops: {
+      getUserSid: () => { getUserSidCalls++; throw new Error("getUserSid should not be called"); },
+      readSddl: () => leafPrivate,
+      applyAcl: () => { applyCalls++; },
+      readChainAndSid: list => ({
+        userSid: USER_SID,
+        entries: list.map((p, idx) => ({
+          path: p,
+          isReparse: false,
+          sddl: idx === 0 ? rootSddl : idx === 1 ? usersSddl : leafPrivate
+        }))
+      })
+    }
+  });
+  assert.equal(getUserSidCalls, 0);
+  assert.equal(applyCalls, 0);
+
+  // Missing or non-S-1-... SID from readChainAndSid fails closed.
+  for (const badSid of ["", "not-a-sid", undefined]) {
+    assert.throws(() => ensureTrustedWindowsNamespace("C:\\Users\\alice\\AppData\\Local\\sfd", {
+      ops: {
+        getUserSid: () => USER_SID,
+        readSddl: () => leafPrivate,
+        applyAcl: () => { applyCalls++; },
+        readChainAndSid: list => ({
+          userSid: /** @type {string} */ (badSid),
+          entries: list.map(p => ({ path: p, isReparse: false, sddl: leafPrivate }))
+        })
+      }
+    }), /Could not determine current Windows user SID/);
+  }
 });
 
 test("readPipeEndpoint rejects symlinks, oversized files, invalid pipe names, and bad secrets", t => {
@@ -692,6 +766,61 @@ test("Windows daemon pipe endpoint passes ACL verification", { skip: process.pla
   assert.deepEqual(await authSend(endpoint.pipe, endpoint.secret, { op: "ping", v: "1" }), { status: 0, result: "pong" });
 });
 
+test("readPipeEndpoint marks ACL command failures transient without caching and keeps verdicts fatal", t => {
+  const dir = tempDir(t);
+  const pipeFile = join(dir, PIPE_AUTH_FILE);
+  const endpoint = { v: /** @type {1} */ (1), pipe: randomPipeName(), secret: generatePipeSecret() };
+  writeFileSync(pipeFile, JSON.stringify(endpoint));
+  const privateSddl = `O:${USER_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${USER_SID})`;
+
+  // Command failure from readSddl passes through ensurePrivateWindowsAcl unwrapped.
+  const cmdErr = new AclCommandError("Command failed: powershell.exe", { cause: new Error("timeout") });
+  assert.throws(
+    () => ensurePrivateWindowsAcl(pipeFile, {
+      isDir: false,
+      tighten: false,
+      ops: { getUserSid: () => USER_SID, readSddl: () => { throw cmdErr; }, applyAcl: () => {} }
+    }),
+    err => err === cmdErr
+  );
+
+  // readPipeEndpoint wraps AclCommandError as transient PipeAuthError.
+  assert.throws(
+    () => readPipeEndpoint(pipeFile, {
+      checkAcl: true,
+      aclOps: { getUserSid: () => USER_SID, readSddl: () => { throw cmdErr; }, applyAcl: () => {} }
+    }),
+    err => err instanceof PipeAuthError && err.transient === true && err.cause === cmdErr
+  );
+
+  // Command failure from getUserSid is also transient.
+  const sidErr = new AclCommandError("Command failed: whoami");
+  assert.throws(
+    () => readPipeEndpoint(pipeFile, {
+      checkAcl: true,
+      aclOps: { getUserSid: () => { throw sidErr; }, readSddl: () => privateSddl, applyAcl: () => {} }
+    }),
+    err => err instanceof PipeAuthError && err.transient === true && err.cause === sidErr
+  );
+
+  // Ownership/access verdict is NOT transient.
+  assert.throws(
+    () => readPipeEndpoint(pipeFile, {
+      checkAcl: true,
+      aclOps: { getUserSid: () => USER_SID, readSddl: () => `O:${OTHER_SID}D:P(A;;FA;;;${OTHER_SID})`, applyAcl: () => {} }
+    }),
+    err => err instanceof PipeAuthError && err.transient === false
+  );
+
+  // Earlier failures did not poison verifiedFileCache; a subsequent good check succeeds and caches.
+  let readCalls = 0;
+  const goodOps = { getUserSid: () => USER_SID, readSddl: () => { readCalls++; return privateSddl; }, applyAcl: () => {} };
+  assert.deepEqual(readPipeEndpoint(pipeFile, { checkAcl: true, aclOps: goodOps }), endpoint);
+  assert.equal(readCalls, 1);
+  assert.deepEqual(readPipeEndpoint(pipeFile, { checkAcl: true, aclOps: goodOps }), endpoint);
+  assert.equal(readCalls, 1);
+});
+
 test("startServer serializes concurrent election and recovers stale locks", async t => {
   const dir = tempDir(t);
   const pipeFile = join(dir, PIPE_AUTH_FILE);
@@ -742,6 +871,161 @@ test("startServer serializes concurrent election and recovers stale locks", asyn
   );
   assert.equal(JSON.parse(readFileSync(join(dir, "sfd.lock"), "utf8")).token, "live-old");
   rmSync(join(dir, "sfd.lock"));
+});
+
+test("startServer election handles lock timeout, transient ACL failures, and logs timings", async t => {
+  const dir = tempDir(t);
+  const pipeFile = join(dir, PIPE_AUTH_FILE);
+  const lockPath = startLockPath(pipeFile);
+  const sockA = process.platform === "win32" ? socketPath(dir) : join(dir, "a.sock");
+  const sockB = process.platform === "win32" ? socketPath(dir) : join(dir, "b.sock");
+  const privateSddl = `O:${USER_SID}D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${USER_SID})`;
+  /** @type {Array<{ msg: string, fields: Record<string, unknown> | undefined }>} */
+  const infoLogs = [];
+  const log = {
+    info(msg, fields) { infoLogs.push({ msg, fields }); },
+    warn() {},
+    child() { return this; }
+  };
+
+  // Start a live daemon and verify the elected log records lockWaitMs and publishMs.
+  const live = await startServer({ socket: sockA, pipeFile, version: "1", log, handlers: { ping: async () => "ok" } });
+  t.after(() => live.drain("test"));
+  const elected = infoLogs.find(entry => entry.msg === "daemon elected");
+  assert.ok(elected);
+  assert.equal(typeof elected.fields?.lockWaitMs, "number");
+  assert.equal(typeof elected.fields?.publishMs, "number");
+  assert.deepEqual(Object.keys(elected.fields ?? {}).sort(), ["lockWaitMs", "publishMs"]);
+
+  // Lock held + live endpoint -> AlreadyRunning.
+  const liveLock = await acquireStartLock(lockPath);
+  t.after(() => liveLock.release());
+  await assert.rejects(
+    startServer({ socket: sockB, pipeFile, lockTimeoutMs: 100, version: "1", handlers: { ping: async () => "loser" } }),
+    AlreadyRunning
+  );
+
+  // Lock held + live endpoint + single transient ACL failure -> retries once and returns AlreadyRunning.
+  let probeFlakyReads = 0;
+  resetPipeAuthCache();
+  await assert.rejects(
+    startServer({
+      socket: sockB,
+      pipeFile,
+      lockTimeoutMs: 100,
+      checkAcl: true,
+      aclOps: {
+        getUserSid: () => USER_SID,
+        readSddl: () => {
+          probeFlakyReads++;
+          if (probeFlakyReads === 1) throw new AclCommandError("transient");
+          return privateSddl;
+        },
+        applyAcl: () => {}
+      },
+      version: "1",
+      handlers: { ping: async () => "loser" }
+    }),
+    AlreadyRunning
+  );
+  assert.equal(probeFlakyReads, 2);
+
+  // Lock held + live endpoint + persistent transient ACL failure -> retries once and rethrows ELOCKTIMEOUT.
+  let probeFailReads = 0;
+  resetPipeAuthCache();
+  await assert.rejects(
+    startServer({
+      socket: sockB,
+      pipeFile,
+      lockTimeoutMs: 100,
+      checkAcl: true,
+      aclOps: {
+        getUserSid: () => USER_SID,
+        readSddl: () => { probeFailReads++; throw new AclCommandError("transient"); },
+        applyAcl: () => {}
+      },
+      version: "1",
+      handlers: { ping: async () => "loser" }
+    }),
+    err => err?.code === "ELOCKTIMEOUT"
+  );
+  assert.equal(probeFailReads, 2);
+
+  // Lock held + dead endpoint -> ELOCKTIMEOUT.
+  const deadDir = tempDir(t);
+  const deadPipeFile = join(deadDir, PIPE_AUTH_FILE);
+  const deadLock = await acquireStartLock(startLockPath(deadPipeFile));
+  t.after(() => deadLock.release());
+  writePipeEndpoint(deadPipeFile, { v: PIPE_AUTH_VERSION, pipe: randomPipeName(), secret: generatePipeSecret() }, { restrictAcl: false });
+  await assert.rejects(
+    startServer({ socket: sockB, pipeFile: deadPipeFile, lockTimeoutMs: 100, version: "1", handlers: { ping: async () => "loser" } }),
+    err => err?.code === "ELOCKTIMEOUT"
+  );
+
+  // Lock held + missing endpoint -> ELOCKTIMEOUT.
+  const missingDir = tempDir(t);
+  const missingPipeFile = join(missingDir, PIPE_AUTH_FILE);
+  const missingLock = await acquireStartLock(startLockPath(missingPipeFile));
+  t.after(() => missingLock.release());
+  await assert.rejects(
+    startServer({ socket: sockB, pipeFile: missingPipeFile, lockTimeoutMs: 100, version: "1", handlers: { ping: async () => "loser" } }),
+    err => err?.code === "ELOCKTIMEOUT"
+  );
+
+  // Persistent transient ACL failure under the lock throws and leaves existing endpoint untouched.
+  const failDir = tempDir(t);
+  const failPipeFile = join(failDir, PIPE_AUTH_FILE);
+  const original = { v: PIPE_AUTH_VERSION, pipe: process.platform === "win32" ? randomPipeName() : join(failDir, "existing.sock"), secret: generatePipeSecret() };
+  writePipeEndpoint(failPipeFile, original, { restrictAcl: false });
+  const beforeText = readFileSync(failPipeFile, "utf8");
+  let failReads = 0;
+  await assert.rejects(
+    startServer({
+      socket: sockB,
+      pipeFile: failPipeFile,
+      checkAcl: true,
+      aclOps: {
+        getUserSid: () => USER_SID,
+        readSddl: () => { failReads++; throw new AclCommandError("Command failed: powershell.exe"); },
+        applyAcl: () => {}
+      },
+      version: "1",
+      handlers: { ping: async () => "replace" }
+    }),
+    err => err instanceof PipeAuthError && err.transient === true
+  );
+  assert.equal(failReads, 2);
+  assert.equal(readFileSync(failPipeFile, "utf8"), beforeText);
+  assert.equal(existsSync(startLockPath(failPipeFile)), false);
+
+  // Single transient ACL failure retries once and succeeds.
+  let flakyReads = 0;
+  const flakyDir = tempDir(t);
+  const flakyPipeFile = join(flakyDir, PIPE_AUTH_FILE);
+  const flakySock = process.platform === "win32" ? socketPath(flakyDir) : join(flakyDir, "flaky.sock");
+  const flakyLive = await startServer({ socket: flakySock, pipeFile: flakyPipeFile, version: "1", handlers: { ping: async () => "flaky" } });
+  t.after(() => flakyLive.drain("test"));
+  resetPipeAuthCache();
+  await assert.rejects(
+    startServer({
+      socket: sockB,
+      pipeFile: flakyPipeFile,
+      checkAcl: true,
+      aclOps: {
+        getUserSid: () => USER_SID,
+        readSddl: () => {
+          flakyReads++;
+          if (flakyReads === 1) throw new AclCommandError("transient");
+          return privateSddl;
+        },
+        applyAcl: () => {}
+      },
+      version: "1",
+      handlers: { ping: async () => "other" }
+    }),
+    AlreadyRunning
+  );
+  assert.equal(flakyReads, 2);
 });
 
 test("endpoint cleanup coordinates with sfd.lock across concurrent drain and start", async t => {
@@ -992,4 +1276,131 @@ test("Windows second-account verification script passes", {
     env: process.env
   });
   assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
+});
+
+const requireModule = createRequire(import.meta.url);
+function patchExecFileSync(t, impl) {
+  const childProcess = requireModule("node:child_process");
+  const original = childProcess.execFileSync;
+  childProcess.execFileSync = impl;
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.execFileSync = original;
+    syncBuiltinESMExports();
+  });
+}
+
+test("readWindowsSddl reads SDDL via PowerShell on PATH or under SystemRoot", t => {
+  resetPipeAuthCache();
+  t.after(() => resetPipeAuthCache());
+  const sddl = `O:${USER_SID}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${USER_SID})`;
+  const target = "C:\\Users\\alice\\AppData\\Local\\sfd\\sfd.pipe.json";
+  const failure = "Command failed: powershell.exe -NoProfile -NonInteractive -Command $ErrorActionPreference='Stop'; $s=(Get-Acl -LiteralPath $env:SFD_ACL_PATH).Sddl; if (-not $s) { throw 'Empty SDDL' }; $s\noops\n";
+  const calls = [];
+  let psResult = "ok";
+  patchExecFileSync(t, (command, args, options) => {
+    calls.push({ command, args, env: options?.env });
+    if (command === "whoami") return `"DOM\\alice","${USER_SID}"\r\n`;
+    if (psResult === "empty") return "  \n";
+    if (psResult === "fail") throw new Error(failure);
+    return sddl;
+  });
+  const savedSystemRoot = process.env.SystemRoot;
+  const savedPsModulePath = process.env.PSModulePath;
+  t.after(() => {
+    if (savedSystemRoot === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = savedSystemRoot;
+    if (savedPsModulePath === undefined) delete process.env.PSModulePath; else process.env.PSModulePath = savedPsModulePath;
+  });
+  delete process.env.SystemRoot;
+  process.env.PSModulePath = "C:\\Program Files\\PowerShell\\7\\Modules";
+
+  ensurePrivateWindowsAcl(target, { isDir: false });
+  const first = calls.find(call => call.command !== "whoami");
+  assert.ok(first);
+  assert.equal(first.command, "powershell.exe");
+  assert.equal(first.env.SFD_ACL_PATH, target);
+  assert.equal(Object.keys(first.env).some(key => key.toLowerCase() === "psmodulepath"), false);
+
+  const sysroot = "/fake-windows-root";
+  process.env.SystemRoot = sysroot;
+  calls.length = 0;
+  const target2 = "C:\\Users\\alice\\AppData\\Local\\sfd\\other.pipe.json";
+  ensurePrivateWindowsAcl(target2, { isDir: false });
+  const second = calls.find(call => call.command !== "whoami");
+  assert.equal(second.command, join(sysroot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+  assert.equal(second.env.SFD_ACL_PATH, target2);
+
+  psResult = "empty";
+  assert.throws(() => ensurePrivateWindowsAcl(target, { isDir: false }), {
+    name: "Error",
+    message: "Could not read security descriptor from Windows"
+  });
+
+  psResult = "fail";
+  assert.throws(() => ensurePrivateWindowsAcl(target, { isDir: false }), err => {
+    assert.ok(err instanceof AclCommandError);
+    assert.equal(err.message, failure);
+    return true;
+  });
+});
+
+test("currentUserSid caches the whoami SID and wraps whoami failures", t => {
+  resetPipeAuthCache();
+  t.after(() => resetPipeAuthCache());
+  const sddl = `O:${USER_SID}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;${USER_SID})`;
+  const failure = "Command failed: whoami /user /fo csv /nh\noops\n";
+  let whoamiCalls = 0;
+  let psCalls = 0;
+  let whoamiResult = "ok";
+  patchExecFileSync(t, command => {
+    if (command === "whoami") {
+      whoamiCalls += 1;
+      if (whoamiResult === "fail") throw new Error(failure);
+      if (whoamiResult === "bad") return "not-a-sid";
+      return `"DOM\\alice","${USER_SID}"\r\n`;
+    }
+    psCalls += 1;
+    return sddl;
+  });
+  const savedSystemRoot = process.env.SystemRoot;
+  t.after(() => {
+    if (savedSystemRoot === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = savedSystemRoot;
+  });
+  delete process.env.SystemRoot;
+
+  ensurePrivateWindowsAcl("C:\\Users\\alice\\AppData\\Local\\sfd\\sfd.pipe.json", { isDir: false });
+  ensurePrivateWindowsAcl("C:\\Users\\alice\\AppData\\Local\\sfd\\other.pipe.json", { isDir: false });
+  assert.equal(whoamiCalls, 1);
+  assert.equal(psCalls, 2);
+
+  resetPipeAuthCache();
+  whoamiResult = "fail";
+  assert.throws(() => ensurePrivateWindowsAcl("C:\\Users\\alice\\AppData\\Local\\sfd\\sfd.pipe.json", { isDir: false }), err => {
+    assert.ok(err instanceof AclCommandError);
+    assert.equal(err.message, failure);
+    return true;
+  });
+
+  resetPipeAuthCache();
+  whoamiResult = "bad";
+  assert.throws(() => ensurePrivateWindowsAcl("C:\\Users\\alice\\AppData\\Local\\sfd\\sfd.pipe.json", { isDir: false }), {
+    name: "Error",
+    message: "Could not determine current Windows user SID"
+  });
+});
+
+test("parseIcaclsSave scans past a non-descriptor second line and rejects output without one", () => {
+  const dacl = `D:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;${USER_SID})`;
+  const ownerDacl = `O:${USER_SID}D:PAI(A;;FA;;;${USER_SID})`;
+  assert.equal(parseIcaclsSave(`header\r\nnot a descriptor\r\n${ownerDacl}\r\n${dacl}\r\n`), dacl);
+  assert.equal(parseIcaclsSave(`${dacl}\r\nnot a descriptor`), dacl);
+  assert.equal(parseIcaclsSave(`\uFEFF${dacl}\r\nnot a descriptor\r\n`), dacl);
+  assert.throws(() => parseIcaclsSave("header\r\nnot a descriptor\r\n"), {
+    name: "Error",
+    message: "Could not parse ACL output from icacls"
+  });
+  assert.throws(() => parseIcaclsSave(""), {
+    name: "Error",
+    message: "Could not parse ACL output from icacls"
+  });
 });

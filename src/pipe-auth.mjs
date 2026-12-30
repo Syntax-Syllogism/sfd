@@ -120,11 +120,27 @@ function isInheritOnlyAce(flags) {
   return false;
 }
 
+export class AclCommandError extends Error {
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown }} [options]
+   */
+  constructor(message, options) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "AclCommandError";
+  }
+}
+
 export class PipeAuthError extends Error {
-  /** @param {string} message */
-  constructor(message) {
-    super(message);
+  /**
+   * @param {string} message
+   * @param {{ cause?: unknown, transient?: boolean }} [options]
+   */
+  constructor(message, options) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = "PipeAuthError";
+    /** @type {boolean} */
+    this.transient = Boolean(options?.transient);
   }
 }
 
@@ -461,12 +477,17 @@ const verifiedFileCache = new Map();
 /** @returns {string} */
 function currentUserSid() {
   if (cachedUserSid) return cachedUserSid;
-  const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  let out;
+  try {
+    out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (e) {
+    throw new AclCommandError(e instanceof Error ? e.message : String(e), { cause: e });
+  }
   const sid = parseUserSid(out);
   if (!SID_RE.test(sid)) throw new Error(`Invalid Windows user SID: ${sid}`);
   cachedUserSid = sid;
@@ -483,18 +504,23 @@ function readWindowsSddl(targetPath) {
   const ps = process.env.SystemRoot
     ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "powershell.exe";
-  const out = execFileSync(ps, [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    "$ErrorActionPreference='Stop'; $s=(Get-Acl -LiteralPath $env:SFD_ACL_PATH).Sddl; if (-not $s) { throw 'Empty SDDL' }; $s"
-  ], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 30_000,
-    env: { ...windowsPowerShellEnv(), SFD_ACL_PATH: targetPath },
-    stdio: ["ignore", "pipe", "pipe"]
-  }).trim();
+  let out;
+  try {
+    out = execFileSync(ps, [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference='Stop'; $s=(Get-Acl -LiteralPath $env:SFD_ACL_PATH).Sddl; if (-not $s) { throw 'Empty SDDL' }; $s"
+    ], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 30_000,
+      env: { ...windowsPowerShellEnv(), SFD_ACL_PATH: targetPath },
+      stdio: ["ignore", "pipe", "pipe"]
+    }).trim();
+  } catch (e) {
+    throw new AclCommandError(e instanceof Error ? e.message : String(e), { cause: e });
+  }
   if (!out) throw new Error("Could not read security descriptor from Windows");
   return out;
 }
@@ -521,17 +547,19 @@ function applyPrivateWindowsAcl(targetPath, isDir, userSid) {
 }
 
 /**
- * Inspect reparse-point flags and full SDDL descriptors for a list of paths in
- * a single PowerShell invocation.
+ * Inspect reparse-point flags, full SDDL descriptors, and the current user SID
+ * for a list of paths in a single PowerShell invocation.
  * @param {string[]} paths
- * @returns {Array<{ path: string, sddl: string, isReparse: boolean }>}
+ * @returns {{ userSid: string, entries: Array<{ path: string, sddl: string, isReparse: boolean }> }}
  */
-function readWindowsChainInfo(paths) {
+function readWindowsChainAndSid(paths) {
   const ps = process.env.SystemRoot
     ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "powershell.exe";
   const script = [
     "$ErrorActionPreference='Stop'",
+    "$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
+    "if (-not $sid) { throw 'Empty user SID' }",
     "$paths = ConvertFrom-Json $env:SFD_ACL_PATHS",
     "$res = @()",
     "foreach ($p in $paths) {",
@@ -541,7 +569,7 @@ function readWindowsChainInfo(paths) {
     "  if (-not $s) { throw \"Empty SDDL for $p\" }",
     "  $res += [PSCustomObject]@{ path = $p; sddl = $s; isReparse = [bool]$isReparse }",
     "}",
-    "ConvertTo-Json -InputObject $res -Compress"
+    "ConvertTo-Json -InputObject ([PSCustomObject]@{ userSid = $sid; entries = @($res) }) -Depth 3 -Compress"
   ].join("; ");
   const out = execFileSync(ps, ["-NoProfile", "-NonInteractive", "-Command", script], {
     encoding: "utf8",
@@ -551,7 +579,8 @@ function readWindowsChainInfo(paths) {
     stdio: ["ignore", "pipe", "pipe"]
   }).trim();
   const parsed = JSON.parse(out);
-  return Array.isArray(parsed) ? parsed : [parsed];
+  const entries = Array.isArray(parsed?.entries) ? parsed.entries : parsed?.entries ? [parsed.entries] : [];
+  return { userSid: parsed?.userSid, entries };
 }
 
 /**
@@ -560,6 +589,7 @@ function readWindowsChainInfo(paths) {
  * @property {(path: string) => string} readSddl
  * @property {(path: string, isDir: boolean, userSid: string) => void} applyAcl
  * @property {(paths: string[]) => Array<{ path: string, sddl: string, isReparse: boolean }>} [readChainInfo]
+ * @property {(paths: string[]) => { userSid: string, entries: Array<{ path: string, sddl: string, isReparse: boolean }> }} [readChainAndSid]
  */
 
 /** @type {AclOps} */
@@ -567,7 +597,7 @@ const defaultAclOps = {
   getUserSid: currentUserSid,
   readSddl: readWindowsSddl,
   applyAcl: applyPrivateWindowsAcl,
-  readChainInfo: readWindowsChainInfo
+  readChainAndSid: readWindowsChainAndSid
 };
 
 /**
@@ -579,14 +609,29 @@ const defaultAclOps = {
  * @param {{ ops?: AclOps }} [options]
  */
 export function ensureTrustedWindowsNamespace(targetDir, { ops = defaultAclOps } = {}) {
-  const userSid = ops.getUserSid();
   const fullPath = /^[A-Za-z]:/.test(targetDir) || targetDir.includes("\\")
     ? win32Path.normalize(targetDir)
     : resolve(targetDir);
   const chain = ancestorDirs(fullPath, { includeSelf: true });
-  const readChain = ops.readChainInfo ?? readWindowsChainInfo;
-  const entries = readChain(chain);
-  if (entries.length !== chain.length) {
+  /** @type {string} */
+  let userSid;
+  /** @type {Array<{ path: string, sddl: string, isReparse: boolean }>} */
+  let entries;
+  if (ops.readChainAndSid) {
+    const info = ops.readChainAndSid(chain);
+    if (typeof info?.userSid !== "string" || !SID_RE.test(info.userSid)) {
+      throw new Error("Could not determine current Windows user SID");
+    }
+    userSid = info.userSid;
+    if (ops === defaultAclOps) cachedUserSid = userSid;
+    entries = info.entries;
+  } else {
+    userSid = ops.getUserSid();
+    entries = ops.readChainInfo
+      ? ops.readChainInfo(chain)
+      : readWindowsChainAndSid(chain).entries;
+  }
+  if (!Array.isArray(entries) || entries.length !== chain.length) {
     throw new Error("could not inspect full ancestor chain; set SFD_RUNTIME_DIR to a private user-owned directory");
   }
   const byPath = new Map(entries.map(e => [e.path, e]));
@@ -752,7 +797,10 @@ export function readPipeEndpoint(pipeFile, { allowUnix = false, checkAcl = proce
         try {
           ensurePrivateWindowsAcl(pipeFile, { isDir: false, ops: aclOps, tighten: false });
         } catch (e) {
-          throw new PipeAuthError(`sfd pipe endpoint ${pipeFile}: ${e instanceof Error ? e.message : String(e)}`);
+          throw new PipeAuthError(
+            `sfd pipe endpoint ${pipeFile}: ${e instanceof Error ? e.message : String(e)}`,
+            { cause: e, transient: e instanceof AclCommandError }
+          );
         }
         const after = lstatSync(pipeFile, { bigint: true });
         if (after.isSymbolicLink() || !after.isFile() || after.dev !== st.dev || after.ino !== st.ino) {
@@ -821,8 +869,17 @@ export function writePipeEndpoint(pipeFile, endpoint, { dir, restrictAcl = proce
     createdStat = fstatSync(fd, { bigint: true });
     if (restrictAcl) {
       assertIdentity("before ACL check");
-      // Apply and verify the protected ACL while the file is still empty and held open.
-      ensurePrivateWindowsAcl(tmp, { isDir: false, ops: aclOps, tighten: true });
+      // The temp file was just created exclusively by this process: apply the
+      // protected user-only ACL once, then verify the final SDDL once while the
+      // file is still empty and held open.
+      const ops = aclOps ?? defaultAclOps;
+      const userSid = ops.getUserSid();
+      ops.applyAcl(tmp, false, userSid);
+      ensurePrivateWindowsAcl(tmp, {
+        isDir: false,
+        ops: { ...ops, getUserSid: () => userSid },
+        tighten: false
+      });
       assertIdentity("during ACL check");
     }
     const payload = Buffer.from(JSON.stringify(endpoint), "utf8");

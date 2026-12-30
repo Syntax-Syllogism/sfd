@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-30
+
+### Changed
+
+- `sfd job cancel` of a running deploy now asks for approval for production and unknown orgs before it cancels the deploy
+- A version or changed-install restart now waits up to 60 minutes for running jobs, and `job` commands and `sfd status` no longer restart a daemon that has them. A daemon started by an earlier version still restarts at once during the first upgrade
+
+### Fixed
+
+- A request without a valid protocol version no longer restarts the daemon
+- `sfd test --logs` keeps the debug TraceFlag active for the whole `--wait` time, so a run that stays queued still writes its log
+- A scheduled debug TraceFlag no longer gets moved or overlapped: sfd ends its own window before it and prints a partial-coverage notice
+- `sfd test --logs` says when no debug log was captured, in text output and in a `logNotice` JSON field
+- Concurrent daemon cold starts on Windows are more reliable
+
 ## [0.12.2] - 2026-12-24
 
 ### Changed

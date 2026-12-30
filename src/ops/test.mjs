@@ -10,7 +10,7 @@ export default {
   run: async (ctx, { org, classNames, tests, suiteNames, testLevel, synchronous, codeCoverage, logs, noTrace, waitMinutes = 60 }) => {
     const { session, conn, Duration, signal, emit, warn } = ctx;
     const user = logs ? await currentUser(conn) : undefined;
-    const trace = logs ? await session.traceFor(conn, org, user, noTrace) : undefined;
+    const trace = logs ? await session.traceFor(conn, org, user, noTrace, waitMinutes) : undefined;
     return afterTrace(trace, async () => {
       const { TestService } = ctx.apex();
       const service = new TestService(conn);
@@ -53,6 +53,11 @@ export default {
         const rows = await logRows(conn, `${logWindow} AND StartTime <= ${finishedAt}${exclusion}`, 10);
         summary.logs = summary.failing > 0 || summary.failures.length || summary.setupFailures.length
           ? await Promise.all(rows.map(row => logBody(conn, row))) : rows.map(row => ({ id: row.Id }));
+        if (!rows.length) {
+          summary.logNotice = noTrace
+            ? "No debug log was captured for this run; --no-trace skipped TraceFlag setup."
+            : `No debug log was captured for this run; check that the DEVELOPER_LOG TraceFlag for ${user.username} was not removed or shortened while it ran.`;
+        }
       }
       return summary;
     });

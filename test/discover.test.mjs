@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, copyFile, writeFile, utimes, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { read as claude } from "../src/discover/claude.mjs";
 import { read as codex } from "../src/discover/codex.mjs";
 import { read as gemini } from "../src/discover/gemini.mjs";
@@ -342,29 +342,53 @@ test("CLI validates flags and reads fixtures locally without a daemon", async t 
   const command = commandIds.map(id => `sf ${id}`).join("; ");
   const transcript = join(resolve(paths.claude, ".."), "loop-fit.jsonl");
   await writeJson(transcript, { timestamp: new Date(), message: { content: [{ type: "tool_use", name: "Bash", id: "a", input: { command } }] } });
-  const run = (...args) => spawnSync(process.execPath, [resolve("bin/sfd.mjs"), "discover", ...args], {
-    encoding: "utf8", env: {
-      ...process.env, HOME: home, USERPROFILE: home, SFD_RUNTIME_DIR: runtime,
-      SFD_SF_ROOT: root, SFD_PLUGIN_PATHS_ONLY: "1", SFD_PLUGIN_PATHS: ""
-    }, timeout: 10000
+  const run = (...args) => new Promise((resolveRun) => {
+    const child = spawn(process.execPath, [resolve("bin/sfd.mjs"), "discover", ...args], {
+      env: {
+        ...process.env, HOME: home, USERPROFILE: home, SFD_RUNTIME_DIR: runtime,
+        SFD_SF_ROOT: root, SFD_PLUGIN_PATHS_ONLY: "1", SFD_PLUGIN_PATHS: ""
+      }
+    });
+    let stdout = "", stderr = "", error = null, settled = false;
+    const finish = status => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({ status, stdout, stderr, error });
+    };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    child.on("error", err => { error = err; finish(null); });
+    const timer = setTimeout(() => {
+      error = Object.assign(new Error("discover CLI timed out"), { code: "ETIMEDOUT" });
+      child.kill();
+    }, 10000);
+    child.on("close", status => finish(status));
   });
-  for (const args of [["--since", "x"], ["--agent", "other"], ["--top", "0"], ["--top", "1.5"], ["extra"], ["--since", "9".repeat(100) + "d"]]) {
-    const result = run(...args);
+  const invalidArgs = [["--since", "x"], ["--agent", "other"], ["--top", "0"], ["--top", "1.5"], ["extra"], ["--since", "9".repeat(100) + "d"]];
+  const invalidRuns = invalidArgs.map(args => run(...args));
+  const resultRun = run("--since", "9999d", "--agent", "claude", "--agent", "codex", "--json", "--top", "1");
+  const textCases = [[], ["--all"]];
+  const textRuns = textCases.map(args => run("--since", "30d", "--agent", "claude", "--top", "1", ...args));
+  const helpRun = run("--help");
+  for (const result of await Promise.all(invalidRuns)) {
     assert.equal(result.status, 2, result.stderr);
   }
-  const result = run("--since", "9999d", "--agent", "claude", "--agent", "codex", "--json", "--top", "1");
+  const result = await resultRun;
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout).agents, ["claude", "codex"]);
   assert.equal(JSON.parse(result.stdout).counts.adopted, 2);
   assert.deepEqual(JSON.parse(result.stdout).loopFit.map(row => row.commandId), commandIds);
-  for (const args of [[], ["--all"]]) {
-    const text = run("--since", "30d", "--agent", "claude", "--top", "1", ...args);
+  for (const [index, args] of textCases.entries()) {
+    const text = await textRuns[index];
     assert.equal(text.status, 0, text.stderr);
     assert.match(text.stdout, /Loop fit \(unported sf commands\)/);
     assert.deepEqual(text.stdout.match(/audit:run-\d+/g), args.length ? commandIds : commandIds.slice(0, 15));
   }
-  const help = run("--help");
+  const help = await helpRun;
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /--all/);
   await assert.rejects(access(runtime));

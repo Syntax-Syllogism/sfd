@@ -47,7 +47,10 @@ async function runRequest(entry, ctx) {
   if (res.status === 0 && entry.normalize) res.result = entry.normalize(res.result);
   const trace = res.result?.trace ?? res.trace;
   if (trace) {
-    process.stderr.write(`sfd: enabled debug logging for ${trace.username} until ${trace.expires} (TraceFlag ${trace.id})\n`);
+    if (trace.action !== "existing" && trace.action !== "skipped") {
+      process.stderr.write(`sfd: enabled debug logging for ${trace.username} until ${trace.expires} (TraceFlag ${trace.id})\n`);
+    }
+    if (trace.notice) process.stderr.write(`sfd: ${trace.notice}\n`);
   }
   if (res.exitCode === 4) return responseError(res, values);
   if (res.status !== 0) {

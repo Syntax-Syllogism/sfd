@@ -13,14 +13,15 @@ up) is in the README's "Daemon lifecycle" section.
 Source: `src/server.mjs` (socket server: framing, envelope validation, dispatch,
 the active count, the per-connection abort signal, idle and drain), `src/daemon.mjs` (entry point: process error
 handlers, handler and supervisor wiring, logger, signal drain, pid file), `src/client.mjs`
-(writes one request line), `src/paths.mjs` (runtime directory, socket, pid and log
+(writes one request line, the cold-start coordination in `ensureDaemon()` and the
+endpoint read retry), `src/paths.mjs` (runtime directory, socket, pid and log
 locations), `src/pipe-auth.mjs` (Windows named pipe mutual authentication, endpoint
 file handling and ACL checks), and the worker eviction in `src/plugin/supervisor.mjs`. Tests:
 `test/server.test.mjs` (protocol, against an in-process server), `test/cli.test.mjs`
 (end to end, including a SIGTERM drain), `test/plugin-worker.test.mjs` (worker
 replacement), `test/paths.test.mjs` (runtime directory checks and memoization),
 `test/pipe-auth.test.mjs` (mutual HMAC auth, SDDL/ACL parsing and endpoint file checks) and
-`test/client.test.mjs` (boot log truncation at spawn). The daemon log, its access
+`test/client.test.mjs` (boot log truncation at spawn, client single-flight coordination). The daemon log, its access
 records and rotation are in [logging.md](logging.md).
 
 ## Files and runtime state
@@ -31,10 +32,11 @@ records and rotation are in [logging.md](logging.md).
 | Named pipe | `\\.\pipe\sfd-<32-hex>` on Windows | Generated randomly per daemon start (128 bits) and recorded in `sfd.pipe.json`. Disappears with its owner, so it is never unlinked. Protected by mutual HMAC-SHA256 authentication because libuv creates pipes with Windows' default DACL (see [Windows named pipe security](#windows-named-pipe-security)). |
 | Pipe endpoint `sfd.pipe.json` | Runtime directory on Windows (`%LOCALAPPDATA%\sfd\`) | Holds `{v: 1, pipe, secret}` (random pipe name and 256-bit IPC secret, never a Salesforce token). Created via temp file with a protected user-only ACL applied and verified before writing secret bytes, then atomically renamed. Removed on exit under `sfd.lock` only if it still names this daemon's pipe. |
 | Start lock `sfd.lock` | Runtime directory when `sfd.pipe.json` is used | Transient atomic lock (temp file + hard link) holding `{pid, token, startedAt}` (no secrets) that serializes daemon election, bind, endpoint publication, and endpoint removal on drain. Stale dead-owner locks are reclaimed only via token-keyed `sfd.lock.reclaim.<key>` claims; live owners are never broken by age, and publication checks lock ownership. Removed immediately once the endpoint is published or cleaned up. |
+| Spawn lock `sfd.spawn.lock` | Runtime directory (all platforms) | Transient atomic lock (temp file + hard link) holding `{pid, token, startedAt}` (no secrets) that coordinates auto-start cold starts via `ensureDaemon()`, which `call()` (and so `sfd start`) uses. Separate from `sfd.lock`: one caller spawns the daemon (and truncates `sfd.boot.log`) while waiters poll the endpoint concurrently without queuing on the lock, taking over only if the lock is freed or its owner dies. A spawned daemon that exits 0 (it lost the election, or idle-exited before the caller reached it) does not end the start: the caller releases the lock and keeps trying, spawning again if nothing answers, until its start deadline. A spawn error, signal or non-zero exit fails the caller at once. Removed in `finally`. |
 | Pid file `sfd.pid` | Runtime directory (`%LOCALAPPDATA%\sfd\` on Windows) | Written after the server listens. Removed on exit only if it still holds this process's pid. |
 | Jobs snapshot `jobs.json` | Same directory | Token-free snapshot of active and recent completed jobs (metadata, status and latest progress event, tagged with an opaque `owner` ID; expires 24 h after completion). Jobs do not survive a daemon restart; only the elected daemon clears stale snapshots, publishes updates, or removes its own snapshot on drain. |
 | Log `sfd.log` | Same directory | JSON lines written by the daemon's logger (`src/log.mjs`). Rotated to `sfd.log.1` while running. See [logging.md](logging.md). |
-| Boot log `sfd.boot.log` | Same directory | The spawned daemon's stdout and stderr, truncated by `startDaemon()` at each spawn. Holds startup failures that happen before the logger opens. See [logging.md](logging.md#the-boot-log). |
+| Boot log `sfd.boot.log` | Same directory | The spawned daemon's stdout and stderr, truncated by `startDaemon()` at each spawn (serialized across callers by `sfd.spawn.lock`). Holds startup failures that happen before the logger opens. See [logging.md](logging.md#the-boot-log). |
 
 `SFD_RUNTIME_DIR` moves the socket, pid and log files and, on Windows, the
 `sfd.pipe.json` endpoint file. Access tokens are never written to these files.
@@ -60,8 +62,12 @@ log line. With `--sf-json` it prints the sf-style error envelope instead. Beyond
 reset, a refused directory is not repaired automatically, because silently
 fixing a symlink or a directory another user owns would hide the problem. Remove the directory or point `SFD_RUNTIME_DIR` at one you own. A
 refused directory is checked again on the next call. On Windows,
-`ensureTrustedWindowsNamespace()` inspects the entire ancestor chain from the
-drive root down to the runtime directory in a single PowerShell call. Every
+`ensureTrustedWindowsNamespace()` reads the current user SID
+(`[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value`) and
+inspects the entire ancestor chain from the drive root down to the runtime
+directory in a single PowerShell call. A missing or non-`S-1-...` SID fails
+closed; a valid SID is cached for the process so no separate `whoami` call
+follows. Every
 ancestor must not be a symbolic link or reparse point, must be owned by the
 current user, `BUILTIN\Administrators`, `NT AUTHORITY\SYSTEM`, or
 `NT SERVICE\TrustedInstaller`, must have a valid non-null DACL with supported
@@ -98,21 +104,36 @@ custom `SECURITY_ATTRIBUTES` without a native addon or a post-`listen()` race,
    stale-recovery claims so concurrent recoverers cannot delete a successor's
    lock and a draining daemon cannot unlink a replacement endpoint. Locks held
    by a living PID are never broken based on age, and `startServer()` re-checks
-   lock ownership before publishing `sfd.pipe.json`. When `sfd.lock` is
-   contended during `drain()`, the draining daemon waits for the lock before
-   checking/removing `sfd.pipe.json` (and delays `onExit` until cleanup
-   completes) rather than performing an unlocked read/compare/unlink. If lock
-   acquisition or cleanup fails (for example, the runtime directory was
+   lock ownership before publishing `sfd.pipe.json`. On Windows the election
+   lock wait defaults to 30 s (matching the client start timeout), while drain
+   cleanup keeps 10 s (matching the signal drain deadline). If election times
+   out on `sfd.lock`, it reads the published endpoint (retrying a transient ACL
+   command failure once after 50 ms). If that endpoint answers an authenticated
+   probe, the losing contender throws `AlreadyRunning` and exits 0. In every
+   other case, including an endpoint that still cannot be read, it rethrows the
+   lock timeout. Under the lock, election reads the existing endpoint. A transient
+   read failure is retried once after 50 ms; if it persists, the daemon exits
+   non-zero and leaves `sfd.pipe.json` unchanged. Any other read failure (a
+   missing file or an ACL verdict), and an endpoint that does not answer the
+   probe, is treated as no live endpoint, and the daemon publishes its own.
+   When `sfd.lock` is contended during `drain()`, the draining daemon waits for
+   the lock before checking/removing `sfd.pipe.json` (and delays `onExit` until
+   cleanup completes) rather than performing an unlocked read/compare/unlink. If
+   lock acquisition or cleanup fails (for example, the runtime directory was
    removed), the failure is logged (`endpoint cleanup failed`) without unlinking
-   unlocked files and drain still completes. `sfd
+   unlocked files and drain still completes. Each daemon that publishes a named
+   pipe endpoint logs `daemon elected` with `lockWaitMs` and `publishMs`. `sfd
    start`, `sfd status --json`, and the daemon startup log report the active
    random pipe.
 2. **Private endpoint file (`sfd.pipe.json`).** The daemon writes
    `{v: 1, pipe, secret}` (a 256-bit CSPRNG secret for local IPC only, never a
    Salesforce access token) to an exclusively created empty temp file, keeps
-   the file descriptor open while applying and verifying a **protected** (`D:P`)
-   user-only Windows DACL (`SYSTEM`, `Administrators`, and the current user SID)
-   **before** writing any secret bytes, verifies `(dev, ino)` file identity
+   the file descriptor open while applying a **protected** (`D:P`) user-only
+   Windows DACL (`SYSTEM`, `Administrators`, and the current user SID) and then
+   verifying its final SDDL once **before** writing any secret bytes (no
+   pre-apply read, because this process just created the temp file; other
+   callers of `ensurePrivateWindowsAcl()` still read first and tighten only when
+   needed), verifies `(dev, ino)` file identity
    before and after ACL checks and before rename, and atomically renames it into
    place. The verifier reads full Owner+DACL SDDL via `Get-Acl` and fails closed
    on missing/unrecognized owner, missing/null/empty/malformed DACL, unsupported
@@ -121,7 +142,13 @@ custom `SECURITY_ATTRIBUTES` without a native addon or a post-`listen()` race,
    across identity checks, ACL verification, and reading, rejecting symlinks,
    oversized files, identity changes, unsafe ACLs, and any pipe path that does
    not match `\\.\pipe\sfd-<32-hex>` (preventing SMB/NTLM relay redirection such
-   as `\\attacker\pipe\...`).
+   as `\\attacker\pipe\...`). If an ACL helper command (`whoami` or
+   `Get-Acl`) fails to run, `readPipeEndpoint()` marks the `PipeAuthError` as
+   `transient: true` so the client retries with a fresh check (guaranteeing one
+   retry even if its start deadline has passed, and continuing while inside the
+   deadline), and election retries once after 50 ms on both the lock-timeout
+   probe and the under-lock read. ACL verdicts stay non-transient; in the
+   client they fail immediately.
 3. **Mutual HMAC-SHA256 challenge-response.** Before any request or response
    travels over the pipe, client and server authenticate each other with fresh
    32-byte per-connection nonces and domain-separated HMAC-SHA256 proofs
@@ -207,7 +234,11 @@ part of the contract:
    `stop`.
 3. **Version.** A request whose `v` is not the daemon's `PROTOCOL` returns
    `{restart: true}`. The server drains with reason `version`, and the next call
-   starts a fresh daemon. `PROTOCOL` includes the newest recursive source mtime
+   starts a fresh daemon. Two kinds of request get the same reply but leave the
+   daemon listening: a `ping` with `passive: true`, which `isRunning()` sends,
+   and `jobStatus`, `jobWait`, `jobList`, `jobCancel` or `status` while
+   background jobs are running. On the client, `call()` with `autoStart: false`
+   never spawns a daemon in response; it throws `VersionMismatchError`. `PROTOCOL` includes the newest recursive source mtime
    (`src/version.mjs`), so any edit to sfd code replaces the daemon. The envelope
    shape has not changed.
 4. **Dispatch.** The handler is looked up with `Object.hasOwn(handlers, op)`. A
@@ -225,8 +256,10 @@ part of the contract:
   count would keep the idle timer from ever re-arming.
 - After every counted request, the `finally` block decides the next state: `stop`
   drains with reason `stop`; a version restart drains with `version`; `isStale()`
-  (the `sf` install's `package.json` mtime changed) drains with `stale`. Otherwise
-  the daemon re-arms the idle timer when no request is active.
+  (the `sf` install's `package.json` mtime changed) drains with `stale`. The
+  passive `ping` and busy job-control exceptions above apply to `stale` too, and
+  a malformed request decides neither. Otherwise the daemon re-arms the idle
+  timer when no request is active.
 - A client disconnect aborts built-in deploy, retrieve and test waits and releases
   the active count. Their org jobs continue; the daemon log records the job ID
   when known. The library poll is not cancelled and can keep running after the
@@ -242,10 +275,17 @@ part of the contract:
   in `src/daemon.mjs` shuts down the job store and the plugin supervisor (all
   workers), logs `exiting (<reason>)`, removes the pid file and flushes the log
   before exit, with a one-second deadline.
-- Background jobs do not count toward `active`, so a drain does not wait for them.
-  `jobs.shutdown()` aborts each running job locally and clears the store, but it
-  does not cancel org-side work: a deploy or test keeps running in Salesforce.
-  Drains with reasons `stop`, `version`, `stale` and `signal` all do this. See
+- Background jobs do not count toward `active`. `version` and `stale` drains also
+  wait until no job is running (`hasBackgroundWork`), polling on a timer that
+  keeps the process alive, for at most `DRAIN_CAP_MS` (60 minutes). At the
+  cap, `onDrainDeadline` shuts down the job store, which aborts the jobs still
+  running, even while requests are in flight. Those requests finish before the
+  daemon exits. Shutting down the store also ends each pending `jobWait` with an
+  `Aborted` reply, even if the aborted job never settles. A `stop` or `signal`
+  that arrives during the wait ends it.
+- `stop` and `signal` drains do not wait for jobs. `jobs.shutdown()` aborts each
+  running job locally and clears the store, but it does not cancel org-side work:
+  a deploy or test keeps running in Salesforce. See
   [jobs.md](jobs.md#daemon-lifecycle).
 
 ## Signals
@@ -310,3 +350,7 @@ lifecycle.
   deadline) in step with this guide and the README environment table.
 - Keep the runtime directory checks in `src/paths.mjs` and the README's daemon
   lifecycle section in step. Any new check needs a case in `test/paths.test.mjs`.
+- Start the daemon through `ensureDaemon()` so concurrent callers single-flight
+  on `sfd.spawn.lock`. A new call to `startDaemon()` outside it bypasses that
+  coordination. Keep the election's 30 s and 10 s lock waits, the 50 ms retry, and the
+  `AlreadyRunning` exit 0 in step with the Windows section.

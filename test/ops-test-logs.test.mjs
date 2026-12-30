@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ensureTrace } from "../src/handlers.mjs";
+import { formatTests } from "../src/format.mjs";
 import { fixture, deferred, logFixture } from "./fixtures/sf-modules.mjs";
 
 test("test disconnect observes late rejection and logs the run id", async () => {
@@ -84,6 +85,89 @@ test("TraceFlags create the compact DebugLevel, extend expiring flags and leave 
   assert.equal(events.filter(e => e.method).length, 1);
   logState.failWrite = true;
   await assert.rejects(ensureTrace(conn, "005"), /Cannot enable debug logging/);
+});
+
+test("test --logs extends a flag that would expire during the wait, before the run starts", async t => {
+  const now = Date.parse("2026-10-22T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  for (const synchronous of [false, true]) for (const [waitMinutes, lasts] of [[undefined, 65], [120, 125], [1, 30], [3000, 24 * 60 - 1]]) {
+    const { handlers, state, logState, events } = logFixture();
+    // Less time left than any of these runs needs.
+    logState.flags = [{ Id: "7tf", StartDate: new Date(now - 60000).toISOString(), ExpirationDate: new Date(now + 6 * 60000 - 1000).toISOString() }];
+    const writes = () => events.filter(e => e.method);
+    let before;
+    state.beforeRun = () => { before = writes().length; };
+    await handlers.test({ logs: true, synchronous, classNames: ["A"], waitMinutes });
+    assert.equal(before, 1);
+    assert.deepEqual(writes()[0].values, { Id: "7tf", StartDate: new Date(now).toISOString(), ExpirationDate: new Date(now + lasts * 60000).toISOString() });
+  }
+});
+
+test("TraceFlag setup extends the active flag, not an older one listed first", async () => {
+  const { conn, logState, events } = logFixture();
+  const at = ms => new Date(Date.now() + ms).toISOString();
+  logState.flags = [
+    { Id: "expired", StartDate: at(-7200000), ExpirationDate: at(-3600000) },
+    { Id: "active", StartDate: at(-60000), ExpirationDate: at(1800000) }
+  ];
+  assert.equal((await ensureTrace(conn, "005", 60)).id, "active");
+  assert.equal(events.find(e => e.method === "update").values.Id, "active");
+});
+
+test("test --logs ends its TraceFlag before a scheduled one and still runs the tests", async t => {
+  const now = Date.parse("2026-10-22T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const at = seconds => new Date(now + seconds * 1000).toISOString();
+  const flag = (Id, start, end) => ({ Id, StartDate: at(start), ExpirationDate: at(end) });
+  const later = start => flag("later", start, start + 1800);
+  for (const [name, flags, expected] of [
+    ["expiring active flag", [later(2400), flag("active", -60, 360)], { action: "extended", id: "active", expires: at(2399) }],
+    ["expired flag", [later(2400), flag("old", -7200, -3600)], { action: "extended", id: "old", expires: at(2399) }],
+    ["scheduled flag only", [later(2400)], { action: "created", id: "7tf", expires: at(2399) }],
+    ["active flag up to the scheduled one", [later(360), flag("active", -60, 360)], { action: "existing", id: "active", expires: at(360) }],
+    ["scheduled flag about to start", [later(30)], { action: "skipped", expires: at(0) }],
+    ["scheduled flag after the wait", [later(7200)], { action: "created", id: "7tf", expires: at(65 * 60), covered: true }]
+  ]) {
+    const { handlers, conn, state, logState, events } = logFixture();
+    logState.flags = flags;
+    // Salesforce rejects a window that overlaps another flag for the same user and log type.
+    const sobject = conn.tooling.sobject;
+    conn.tooling.sobject = type => ({ ...sobject(type), ...Object.fromEntries(["create", "update"].map(method => [method, async values => {
+      const overlaps = type === "TraceFlag" && logState.flags.some(f => f.Id !== values.Id &&
+        Date.parse(values.StartDate) <= Date.parse(f.ExpirationDate) && Date.parse(values.ExpirationDate) >= Date.parse(f.StartDate));
+      if (overlaps) throw new Error("FIELD_INTEGRITY_EXCEPTION: This entity is already being traced.");
+      return sobject(type)[method](values);
+    }])) });
+    let ran = false;
+    state.beforeRun = () => { ran = true; };
+    const { trace } = await handlers.test({ logs: true, classNames: ["A"] });
+    assert.ok(ran, name);
+    const writes = events.filter(e => e.type === "TraceFlag");
+    assert.equal(writes.length, ["existing", "skipped"].includes(expected.action) ? 0 : 1, name);
+    assert.notEqual(writes[0]?.values.Id, "later", name);
+    if (expected.covered) {
+      assert.equal(trace.expires, expected.expires, name);
+      assert.equal(trace.notice, undefined, name);
+    } else {
+      assert.deepEqual({ action: trace.action, id: trace.id, expires: trace.expires }, { id: undefined, ...expected }, name);
+      assert.ok(trace.notice.startsWith("Partial debug log coverage"), name);
+      assert.ok(trace.notice.includes(flags[0].StartDate), name);
+    }
+  }
+});
+
+test("test --logs reports when no log was captured", async () => {
+  for (const synchronous of [false, true]) for (const noTrace of [false, true]) {
+    const { handlers, logState } = logFixture();
+    const summary = await handlers.test({ logs: true, noTrace, synchronous, classNames: ["A"] });
+    assert.deepEqual(summary.logs, []);
+    assert.match(summary.logNotice, noTrace ? /No debug log was captured.*--no-trace/ : /No debug log was captured.*agent@example\.com/);
+    assert.ok(formatTests(summary, "dev").split("\n").includes(summary.logNotice));
+    logState.rows = [{ Id: "07L000000000001" }];
+    assert.equal((await handlers.test({ logs: true, noTrace, synchronous, classNames: ["A"] })).logNotice, undefined);
+  }
+  const { handlers } = logFixture();
+  assert.equal((await handlers.test({ classNames: ["A"] })).logNotice, undefined);
 });
 
 test("logs escape user filters; latest selects authenticated user and bodies request text", async () => {

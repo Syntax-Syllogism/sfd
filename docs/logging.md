@@ -11,10 +11,11 @@ and is not recorded, rotation, shutdown flush, and the boot log.
 Source: `src/log.mjs` (`createLogger`: the write queue, levels, rotation and
 `close()`), `src/daemon.mjs` (creates the root logger, passes `log.warn` to the
 handlers and the plugin supervisor, logs lifecycle events, flushes on exit),
-`src/server.mjs` (the `request` access record, `reqId`, rejected-frame warnings),
+`src/server.mjs` (the `request` access record, `reqId`, rejected-frame warnings, the `daemon elected` line),
 `src/sf-util.mjs` (`disconnected`), `src/ops/org-list.mjs` (`orgList`
 warnings), `src/plugin/supervisor.mjs` (worker stderr capture), `src/client.mjs` (`startDaemon` and the boot log),
-`src/paths.mjs` (`log` and runtime locations). Tests: `test/log.test.mjs`
+`src/paths.mjs` (`log` and runtime locations). `ensureDaemon()` in `src/client.mjs`
+is the auto-start path that coordinates the boot log. Tests: `test/log.test.mjs`
 (format, levels, rotation order), `test/server.test.mjs` (access records, payload
 omission), `test/plugin-worker.test.mjs` (worker stderr), `test/client.test.mjs`
 (boot log truncation) and `test/cli.test.mjs` (end-to-end log writes).
@@ -84,6 +85,10 @@ timeout is closed without a log line. Auth frames are never logged. See
 If endpoint cleanup during `drain()` cannot acquire `sfd.lock` or fails due to a
 filesystem error, the server logs a `warn` line `endpoint cleanup failed` with
 `error` set to the error code or name (never the raw message or path).
+
+When a named-pipe daemon (Windows) publishes `sfd.pipe.json`, the server logs an
+`info` line `daemon elected` with `lockWaitMs` and `publishMs` (no paths or
+secrets). Unix-socket daemons have no endpoint file and do not log it.
 
 ## Redaction
 
@@ -161,6 +166,9 @@ should not rely on stdout.
 
 `startDaemon()` in `src/client.mjs` opens `sfd.boot.log` with `"w"`, which
 truncates it, and gives the detached daemon that file as both stdout and stderr.
+During concurrent auto-start cold starts, `ensureDaemon()` coordinates callers with
+`sfd.spawn.lock` so only one caller spawns and truncates the boot log. `sfd start`
+starts the daemon the same way.
 The parent closes its copy after the spawn. The file therefore holds:
 
 - anything the daemon writes before `src/daemon.mjs` has created the logger

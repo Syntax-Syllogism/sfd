@@ -5,6 +5,7 @@ import {
   AUTH_TIMEOUT_MS,
   MAX_AUTH_LINE_BYTES,
   PIPE_AUTH_VERSION,
+  PipeAuthError,
   START_LOCK_TIMEOUT_MS,
   acquireStartLock,
   formatServerHello,
@@ -27,6 +28,16 @@ import {
 // Responses are {status: 0, result} | {status: 1, name, message} | {restart: true}.
 
 export class AlreadyRunning extends Error {}
+
+/** How long a `version` or `stale` drain waits for running background jobs. */
+export const DRAIN_CAP_MS = 60 * 60_000;
+const DRAIN_POLL_MS = 100;
+
+// Looking at jobs or at the daemon must not drain the daemon that owns running jobs.
+const JOB_CONTROL_OPS = new Set(["jobStatus", "jobWait", "jobList", "jobCancel", "status"]);
+
+/** Drains that replace the daemon let its jobs finish; `stop` and signals do not. */
+const waitsForJobs = (/** @type {string} */ reason) => reason === "version" || reason === "stale";
 
 /** @typedef {import("./types.js").Response} Response */
 /** @typedef {import("./types.js").Transport} Transport */
@@ -80,6 +91,26 @@ function probeAuth(socket, secret) {
 }
 
 /**
+ * Read a pipe endpoint, retrying once after 50 ms on a transient ACL command failure.
+ * @param {string} pipeFile
+ * @param {{ allowUnix: boolean, checkAcl?: boolean, aclOps?: import("./pipe-auth.mjs").AclOps }} opts
+ * @returns {Promise<import("./pipe-auth.mjs").PipeEndpoint>}
+ */
+async function readPipeEndpointWithRetry(pipeFile, opts) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return readPipeEndpoint(pipeFile, opts);
+    } catch (e) {
+      if (e instanceof PipeAuthError && e.transient === true && attempt === 0) {
+        await new Promise(r => setTimeout(r, 50));
+        continue;
+      }
+      throw e;
+    }
+  }
+}
+
+/**
  * @param {net.Server} server
  * @param {string} socket
  * @returns {Promise<void>}
@@ -98,7 +129,9 @@ const noopLog = { info() {}, warn() {}, child() { return this; } };
  * @typedef {object} ServerOptions
  * @property {string} socket
  * @property {string} [pipeFile] Endpoint descriptor file for mutual HMAC auth (required for Windows named pipes).
- * @property {number} [lockTimeoutMs] Timeout when waiting for the per-runtime-dir start lock.
+ * @property {boolean} [checkAcl] Override endpoint ACL checking (defaults to `process.platform === "win32"`).
+ * @property {import("./pipe-auth.mjs").AclOps} [aclOps] Optional ACL operations override for endpoint checks.
+ * @property {number} [lockTimeoutMs] Explicit override for both election and drain start-lock waits.
  * @property {string} version Protocol version; requests with another `v` get `{restart: true}`.
  * @property {Record<string, import("./types.js").Handler>} handlers
  * @property {import("./types.js").Logger} [log]
@@ -107,6 +140,8 @@ const noopLog = { info() {}, warn() {}, child() { return this; } };
  * @property {number} [readTimeoutMs]
  * @property {() => boolean} [isStale]
  * @property {() => boolean} [hasBackgroundWork]
+ * @property {number} [drainCapMs] Longest a `version` or `stale` drain waits for background work.
+ * @property {() => void} [onDrainDeadline] Abort background work that outlived `drainCapMs`.
  * @property {() => void} [onElected]
  * @property {(reason: string) => void} [onDrain]
  * @property {() => void} [onEndpointRemoved]
@@ -114,7 +149,9 @@ const noopLog = { info() {}, warn() {}, child() { return this; } };
  */
 
 /** @param {ServerOptions} options */
-export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK_TIMEOUT_MS, version, handlers, log = noopLog, idleMs = 60 * 60_000, maxRequestBytes = 8 * 1024 * 1024, readTimeoutMs = 30_000, isStale = () => false, hasBackgroundWork = () => false, onElected = () => {}, onDrain = () => {}, onEndpointRemoved = () => {}, onExit = () => {} }) {
+export async function startServer({ socket, pipeFile, checkAcl, aclOps, lockTimeoutMs, version, handlers, log = noopLog, idleMs = 60 * 60_000, maxRequestBytes = 8 * 1024 * 1024, readTimeoutMs = 30_000, isStale = () => false, hasBackgroundWork = () => false, drainCapMs = DRAIN_CAP_MS, onElected = () => {}, onDrain = () => {}, onDrainDeadline = () => {}, onEndpointRemoved = () => {}, onExit = () => {} }) {
+  const electionLockTimeoutMs = lockTimeoutMs ?? (process.platform === "win32" ? 30_000 : START_LOCK_TIMEOUT_MS);
+  const drainLockTimeoutMs = lockTimeoutMs ?? START_LOCK_TIMEOUT_MS;
   const usePipe = isPipe(socket);
   if (usePipe && !pipeFile) {
     throw new Error("pipeFile is required for Windows named pipes");
@@ -129,10 +166,29 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
   let draining;
   let cleaned = !pipeFile;
   let exited = false;
+  let drainDeadline = 0;
+  let deadlinePassed = false;
+  /** @type {NodeJS.Timeout | undefined} */
+  let drainTimer;
 
   const maybeExit = () => {
-    if (draining && active === 0 && cleaned && !exited) {
+    if (!draining || exited) return;
+    // The cap also runs while requests are in flight: one of them may yet start a job.
+    if (!deadlinePassed && waitsForJobs(draining) && (hasBackgroundWork() || active > 0 || !cleaned)) {
+      const remaining = drainDeadline - performance.now();
+      if (remaining > 0) {
+        // Nothing calls back when a job ends, so poll. The timer stays ref'd to keep the process alive.
+        drainTimer ??= setTimeout(() => { drainTimer = undefined; maybeExit(); }, Math.min(DRAIN_POLL_MS, remaining));
+        return;
+      }
+      // Abort now: in-flight requests still finish, however long they take.
+      deadlinePassed = true;
+      log.warn("drain deadline passed; ending background work");
+      onDrainDeadline();
+    }
+    if (active === 0 && cleaned) {
       exited = true;
+      clearTimeout(drainTimer);
       onExit(draining);
     }
   };
@@ -149,8 +205,16 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
   // draining daemon cannot unlink a successor's newly published endpoint.
   /** @param {string} reason */
   const drain = reason => {
-    if (draining) return;
+    if (draining) {
+      // A stop or signal ends a drain that is still waiting for jobs.
+      if (waitsForJobs(draining) && !waitsForJobs(reason)) {
+        draining = reason;
+        maybeExit();
+      }
+      return;
+    }
     draining = reason;
+    drainDeadline = performance.now() + drainCapMs;
     clearTimeout(idleTimer);
     onDrain(reason);
     server.close();
@@ -182,7 +246,7 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
           /** @type {import("./pipe-auth.mjs").LockHandle | undefined} */
           let lock;
           try {
-            lock = await acquireStartLock(lockPath, lockTimeoutMs);
+            lock = await acquireStartLock(lockPath, drainLockTimeoutMs);
             if (lock.isHeld()) {
               const removed = removePipeEndpoint(pipeFile, activeSocket, { lock });
               if (removed) onEndpointRemoved();
@@ -219,7 +283,19 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
    * @param {unknown} req
    * @returns {req is import("./types.js").RequestEnvelope}
    */
-  const isRequest = req => req !== null && typeof req === "object" && !Array.isArray(req) && typeof /** @type {{op?: unknown}} */ (req).op === "string";
+  // Only a well-formed envelope is dispatched or may drain the daemon. `stop` may omit `v`:
+  // a client with no knowledge of this daemon's protocol sends it bare.
+  const isRequest = req => {
+    if (req === null || typeof req !== "object" || Array.isArray(req)) return false;
+    const { op, v } = /** @type {{op?: unknown, v?: unknown}} */ (req);
+    return typeof op === "string" && (typeof v === "string" || (op === "stop" && v === undefined));
+  };
+
+  /**
+   * Whether a request leaves the daemon listening despite a version mismatch or stale install.
+   * @param {import("./types.js").RequestEnvelope} req
+   */
+  const keepsDaemon = req => (req.op === "ping" && req.passive === true) || (JOB_CONTROL_OPS.has(req.op) && hasBackgroundWork());
 
   /**
    * @param {unknown} req
@@ -270,7 +346,7 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
       let req;
       /** @type {Response | undefined} */
       let res;
-      try {
+        try {
         try { req = JSON.parse(line); } catch { req = undefined; }
         const valid = isRequest(req);
         const reqId = valid ? `r${++seq}` : undefined;
@@ -294,9 +370,13 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
         else log.warn("rejected request", { error: "BadRequest" });
       } finally {
         active--;
-        if (isRequest(req) && req.op === "stop") drain("stop");
-        else if (res?.restart) drain("version");
-        else if (isStale()) drain("stale");
+        if (isRequest(req)) {
+          if (req.op === "stop") drain("stop");
+          else if (!keepsDaemon(req)) {
+            if (res?.restart) drain("version");
+            else if (isStale()) drain("stale");
+          }
+        }
         if (draining) maybeExit();
         else if (active === 0) armIdle();
       }
@@ -375,16 +455,38 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
     });
   });
 
-  const lock = pipeFile
-    ? await acquireStartLock(startLockPath(pipeFile), lockTimeoutMs)
-    : undefined;
+  const lockStart = performance.now();
+  /** @type {import("./pipe-auth.mjs").LockHandle | undefined} */
+  let lock;
+  if (pipeFile) {
+    try {
+      lock = await acquireStartLock(startLockPath(pipeFile), electionLockTimeoutMs);
+    } catch (e) {
+      if (/** @type {NodeJS.ErrnoException} */ (e)?.code === "ELOCKTIMEOUT") {
+        try {
+          const published = await readPipeEndpointWithRetry(pipeFile, { allowUnix: !usePipe, checkAcl, aclOps });
+          if (await probeAuth(published.pipe, published.secret)) {
+            throw new AlreadyRunning("sfd is already running");
+          }
+        } catch (probeErr) {
+          if (probeErr instanceof AlreadyRunning) throw probeErr;
+        }
+      }
+      throw e;
+    }
+  }
+  const lockWaitMs = pipeFile ? Math.round(performance.now() - lockStart) : 0;
   try {
     if (pipeFile) {
+      /** @type {import("./pipe-auth.mjs").PipeEndpoint | undefined} */
+      let existing;
       try {
-        const existing = readPipeEndpoint(pipeFile, { allowUnix: !usePipe });
-        if (await probeAuth(existing.pipe, existing.secret)) throw new AlreadyRunning("sfd is already running");
+        existing = await readPipeEndpointWithRetry(pipeFile, { allowUnix: !usePipe, checkAcl, aclOps });
       } catch (e) {
-        if (e instanceof AlreadyRunning) throw e;
+        if (e instanceof PipeAuthError && e.transient === true) throw e;
+      }
+      if (existing && await probeAuth(existing.pipe, existing.secret)) {
+        throw new AlreadyRunning("sfd is already running");
       }
     }
 
@@ -414,7 +516,10 @@ export async function startServer({ socket, pipeFile, lockTimeoutMs = START_LOCK
         if (lock && !lock.isHeld()) {
           throw new Error("sfd start lock was lost before publishing endpoint");
         }
-        writePipeEndpoint(pipeFile, { v: PIPE_AUTH_VERSION, pipe: activeSocket, secret });
+        const publishStart = performance.now();
+        writePipeEndpoint(pipeFile, { v: PIPE_AUTH_VERSION, pipe: activeSocket, secret }, { restrictAcl: checkAcl, aclOps });
+        const publishMs = Math.round(performance.now() - publishStart);
+        log.info("daemon elected", { lockWaitMs, publishMs });
         onElected();
       } catch (e) {
         server.close();

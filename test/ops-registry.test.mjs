@@ -11,9 +11,9 @@ const names = predicate => ops.filter(predicate).map(op => op.name).sort();
 // Copied from the v0.7.1 effects table in docs/safety.md, with "metadata lists"
 // spelled out and the daemon's own commands (ping, status, reload, org list) added.
 const SAFETY_TABLE = {
-  read: ["query", "describe", "record", "impact", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload", "jobStatus", "jobWait", "jobCancel", "jobList"],
+  read: ["query", "describe", "record", "impact", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload", "jobStatus", "jobWait", "jobList"],
   "local-write": ["retrieve"],
-  "org-write": ["deploy", "apex"]
+  "org-write": ["deploy", "apex", "jobCancel"]
 };
 const REST_METHODS = { GET: "read", HEAD: "read", POST: "org-write", PATCH: "org-write", PUT: "org-write", DELETE: "destructive" };
 
@@ -61,10 +61,14 @@ test("exactly the reads may retry after a session expiry", () => {
     assert.equal(retryOf(byName.rest, { method }), effect === "read" ? "safe" : "never", `rest ${method}`);
   }
   assert.equal(retryOf(byName.rest, { body: {} }), "never");
-  assert.deepEqual(names(op => retryOf(op) === "never"), ["apex", "deploy", "retrieve"]);
+  assert.deepEqual(names(op => retryOf(op) === "never"), ["apex", "deploy", "jobCancel", "retrieve"]);
 });
 
 test("only the daemon's own commands and org list skip the generic policy gate", () => {
-  assert.deepEqual(names(op => !op.policy), ["jobCancel", "jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
+  assert.deepEqual(names(op => !op.policy), ["jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
   assert.deepEqual(names(op => op.needsOrg === false), ["jobCancel", "jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
+});
+
+test("only job cancel narrows the policy gate to another org", () => {
+  assert.deepEqual(names(op => op.policyTarget !== undefined), ["jobCancel"]);
 });

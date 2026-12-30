@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import { PROTOCOL } from "../src/version.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, cpSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, cpSync, readdirSync, readFileSync, rmSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,7 @@ writeFileSync(join(sfRoot, "package.json"), JSON.stringify({ name: "@salesforce/
 const env = {
   ...process.env,
   SFD_RUNTIME_DIR: runtime,
+  NODE_COMPILE_CACHE: join(runtime, "node-compile-cache"),
   SFD_SF_ROOT: sfRoot,
   SFD_HANDLERS_MODULE: fileURLToPath(new URL("./fixtures/stub-handlers.mjs", import.meta.url)),
   SFD_PLUGIN_PATHS_ONLY: "1",
@@ -27,8 +28,26 @@ const env = {
   SF_TARGET_ORG: "stub-org"
 };
 const sfd = (args, input) => spawnSync(process.execPath, [bin, ...args], { env, input, encoding: "utf8" });
-const sfdAsync = (args) => new Promise((resolve) => {
-  const child = spawn(process.execPath, [bin, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+const warmRuntime = mkdtempSync(join(tmpdir(), "sfd-cli-warm-"));
+const warmEnv = { ...env, SFD_RUNTIME_DIR: warmRuntime };
+// Populate the Node compile cache for the CLI module graph so repeated child
+// invocations start faster without caching bin/sfd.mjs itself.
+spawnSync(process.execPath, [fileURLToPath(new URL("./fixtures/cli-warm.mjs", import.meta.url))], { env, encoding: "utf8" });
+{
+  const cacheDir = join(runtime, "node-compile-cache");
+  const freeze = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) freeze(path); else chmodSync(path, 0o444);
+    }
+    chmodSync(dir, 0o555);
+  };
+  freeze(cacheDir);
+}
+const sfdAsync = (args, { input, env: runEnv = warmEnv, cwd } = {}) => new Promise((resolve) => {
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: runEnv, cwd, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"]
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8");
@@ -37,6 +56,7 @@ const sfdAsync = (args) => new Promise((resolve) => {
   child.stderr.on("data", (d) => { stderr += d; });
   child.on("error", (error) => resolve({ status: null, stdout, stderr, error }));
   child.on("close", (status) => resolve({ status, stdout, stderr, error: null }));
+  if (input !== undefined) child.stdin.end(input);
 });
 const waitFor = async (predicate, timeoutMs = 30_000) => {
   const deadline = Date.now() + timeoutMs;
@@ -47,7 +67,14 @@ const waitFor = async (predicate, timeoutMs = 30_000) => {
   return true;
 };
 
-test.after(() => sfd(["stop"]));
+test.after(async () => {
+  await sfdAsync(["stop"], { env: warmEnv });
+  sfd(["stop"]);
+});
+
+// Warm the shared runtime daemon before the timing of tests that exercise
+// CLI output and validation, matching the state earlier tests leave behind.
+await sfdAsync(["status"], { env: warmEnv });
 
 test("version is printed without starting the daemon", () => {
   const result = sfd(["--version", "query", "ignored", "--sf-json"]);
@@ -58,26 +85,27 @@ test("version is printed without starting the daemon", () => {
   assert.equal(existsSync(join(runtime, "sfd.pid")), false);
 });
 
-test("help lists commands and guides and renders command manuals without starting the daemon", () => {
-  for (const args of [["help"], ["help", "-a"], ["help", "--all"], ["help", "-g"], ["help", "--guides"], ["help", "logs", "get"], ["help", "agent-hooks"], ["help", "--help"]]) {
-    const result = sfd(args);
+test("help lists commands and guides and renders command manuals without starting the daemon", async () => {
+  const helpCalls = [["help"], ["help", "-a"], ["help", "--all"], ["help", "-g"], ["help", "--guides"], ["help", "logs", "get"], ["help", "agent-hooks"], ["help", "--help"]];
+  const helpResults = await Promise.all(helpCalls.map(args => sfdAsync(args)));
+  for (const [index, result] of helpResults.entries()) {
+    const args = helpCalls[index];
     assert.equal(result.status, 0, `${args.join(" ")}: ${result.stderr}`);
     assert.equal(result.stderr, "", args.join(" "));
   }
-  const all = sfd(["help"]);
-  assert.match(all.stdout, /Commands:/);
-  assert.match(all.stdout, /Guides:/);
-  assert.match(all.stdout, /agent-hooks/);
-  const guides = sfd(["help", "-g"]);
-  assert.doesNotMatch(guides.stdout, /Commands:/);
-  assert.match(guides.stdout, /debug-logs/);
-  const logs = sfd(["help", "logs", "get"]);
-  assert.match(logs.stdout, /Filtered output/);
-  assert.match(logs.stdout, /Tips for agents/);
-  const guide = sfd(["help", "agent-hooks"]);
-  assert.match(guide.stdout, /^# Agent hooks/m);
-  assert.match(sfd(["help", "--help"]).stdout, /--guides\s+List guides only/);
-  const unknown = sfd(["help", "nope"]);
+  const [allHelp, guidesHelp, logsHelp, guideHelp, helpHelp, unknown] = await Promise.all([
+    sfdAsync(["help"]), sfdAsync(["help", "-g"]), sfdAsync(["help", "logs", "get"]),
+    sfdAsync(["help", "agent-hooks"]), sfdAsync(["help", "--help"]), sfdAsync(["help", "nope"])
+  ]);
+  assert.match(allHelp.stdout, /Commands:/);
+  assert.match(allHelp.stdout, /Guides:/);
+  assert.match(allHelp.stdout, /agent-hooks/);
+  assert.doesNotMatch(guidesHelp.stdout, /Commands:/);
+  assert.match(guidesHelp.stdout, /debug-logs/);
+  assert.match(logsHelp.stdout, /Filtered output/);
+  assert.match(logsHelp.stdout, /Tips for agents/);
+  assert.match(guideHelp.stdout, /^# Agent hooks/m);
+  assert.match(helpHelp.stdout, /--guides\s+List guides only/);
   assert.equal(unknown.status, 2);
   assert.match(unknown.stderr, /Unknown help topic: nope/);
   assert.match(unknown.stderr, /sfd help -a/);
@@ -166,18 +194,18 @@ test("command help is specific for every registered command", async () => {
 });
 
 
-test("invalid synchronous selectors fail before org resolution or daemon startup", () => {
-  for (const selectors of [["-s", "S", "-n", "A"], ["-n", "A", "-n", "B"], ["-n", "A,B"], ["-t", "A.x", "-t", "B.y"],
+test("invalid synchronous selectors fail before org resolution or daemon startup", async () => {
+  const noOrg = { ...env, SF_TARGET_ORG: "" };
+  const selectorCases = [["-s", "S", "-n", "A"], ["-n", "A", "-n", "B"], ["-n", "A,B"], ["-t", "A.x", "-t", "B.y"],
     ["-t", "ns.A.x", "-t", "ns.B.y"], ["-n", "A", "-t", "B.x"], ["-l", "RunLocalTests", "-n", "A"], ["-l", "RunAllTestsInOrg"],
-    ["-n", "A", "-s", ","], ["-n", "A", "--test-level="], []]) {
-    const result = spawnSync(process.execPath, [bin, "test", "-y", ...selectors], {
-      env: { ...env, SF_TARGET_ORG: "" }, encoding: "utf8"
-    });
+    ["-n", "A", "-s", ","], ["-n", "A", "--test-level="], []];
+  const results = await Promise.all(selectorCases.map(selectors => sfdAsync(["test", "-y", ...selectors], { env: noOrg })));
+  for (const result of results) {
     assert.equal(result.status, 2, JSON.stringify(result));
     assert.match(result.stderr, /Synchronous/);
     assert.equal(result.stdout, "");
-    assert.equal(existsSync(join(runtime, "sfd.pid")), false);
   }
+  assert.equal(existsSync(join(runtime, "sfd.pid")), false);
 });
 
 test("the shared option table and command flags agree", () => {
@@ -312,36 +340,51 @@ test("retrieve and tracking pass selectors and filters and preserve exit codes i
 });
 
 
-test("logs renders lists, notices, filtered/raw/JSON bodies and validates arguments", () => {
-  const list = sfd(["logs", "--count", "2", "--user", "agent"]);
+test("logs renders lists, notices, filtered/raw/JSON bodies and validates arguments", async () => {
+  const listRun = sfdAsync(["logs", "--count", "2", "--user", "agent"]);
+  const noTraceRun = sfdAsync(["logs", "--no-trace", "--limit", "3", "--json"]);
+  const filteredRun = sfdAsync(["logs", "get", "latest", "--no-trace"]);
+  const fullRun = sfdAsync(["logs", "get", "07L000000000001", "--full"]);
+  const jsonRun = sfdAsync(["logs", "get", "latest", "--json"]);
+  const invalidArgs = [["logs", "get"], ["logs", "other"], ["logs", "get", "latest", "extra"], ["logs", "--count", "0"], ["logs", "--count", "2.5"]];
+  const invalidRuns = invalidArgs.map(args => sfdAsync(args));
+  const testsRun = sfdAsync(["test", "-n", "FooTest", "--logs", "--no-trace"]);
+  const testJsonRun = sfdAsync(["test", "--logs", "--no-trace", "--json"]);
+  const list = await listRun;
   assert.equal(list.status, 0, list.stderr);
   assert.equal(list.stdout, "07L000000000001 2026-10-22 14:02:11 test Success 2.0 KB 30ms\n");
   assert.match(list.stderr, /sfd: enabled debug logging for agent until .*TraceFlag 7tf/);
-  const noTrace = sfd(["logs", "--no-trace", "--limit", "3", "--json"]);
+  const noTrace = await noTraceRun;
   assert.equal(noTrace.status, 0, noTrace.stderr);
   assert.equal(noTrace.stderr, "");
   assert.equal(JSON.parse(noTrace.stdout).result.noTrace, true);
   assert.equal(JSON.parse(noTrace.stdout).result.count, 3);
-  const filtered = sfd(["logs", "get", "latest", "--no-trace"]);
+  const filtered = await filteredRun;
   assert.equal(filtered.status, 0, filtered.stderr);
   assert.equal(filtered.stdout, "test Failed 30ms 2.0 KB\n[1] hello\n");
-  const full = sfd(["logs", "get", "07L000000000001", "--full"]);
+  const full = await fullRun;
   assert.equal(full.status, 0, full.stderr);
   assert.equal(full.stdout, "x|EXECUTION_STARTED\nx|USER_DEBUG|[1]|DEBUG|hello\n");
-  const json = sfd(["logs", "get", "latest", "--json"]);
+  const json = await jsonRun;
   assert.equal(json.status, 0, json.stderr);
   assert.match(JSON.parse(json.stdout).result.body, /EXECUTION_STARTED/);
-  for (const args of [["logs", "get"], ["logs", "other"], ["logs", "get", "latest", "extra"], ["logs", "--count", "0"], ["logs", "--count", "2.5"]]) {
-    assert.equal(sfd(args).status, 2, args.join(" "));
+  for (const [index, args] of invalidArgs.entries()) {
+    assert.equal((await invalidRuns[index]).status, 2, args.join(" "));
   }
-  const tests = sfd(["test", "-n", "FooTest", "--logs", "--no-trace"]);
+  const tests = await testsRun;
   assert.equal(tests.status, 1, tests.stderr);
   assert.match(tests.stdout, /Logs:\n  07L000000000001\n    test Failed.*\n    \[1\] hello/);
-  const testJson = sfd(["test", "--logs", "--no-trace", "--json"]);
+  const testJson = await testJsonRun;
   assert.equal(testJson.status, 1);
   assert.equal(JSON.parse(testJson.stdout).result.noTrace, true);
 });
 
+
+test("a partial-coverage notice does not claim debug logging was enabled", () => {
+  const result = sfd(["logs", "--user", "scheduled"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "sfd: Partial debug log coverage: scheduled.\n");
+});
 
 test("TraceFlag notices survive a subsequent log error in text and JSON", () => {
   for (const flags of [[], ["--json"]]) {
@@ -372,31 +415,38 @@ test("query applies the default limit and permits opting out", () => {
   assert.equal(JSON.parse(json.stdout).result.truncated, true);
 });
 
-test("query CSV and truncation trailers respect stdout, stderr and JSON modes", () => {
+test("query CSV and truncation trailers respect stdout, stderr and JSON modes", async () => {
   const trailer = "… 5,011 more rows not shown (totalSize 5,012); raise --limit or narrow the query\n";
-  const csv = sfd(["query", "rows", "--csv", "--limit", "1"]);
+  const csvRun = sfdAsync(["query", "rows", "--csv", "--limit", "1"]);
+  const uncappedRun = sfdAsync(["query", "rows", "--csv", "--no-limit"]);
+  const textRun = sfdAsync(["query", "rows", "--limit", "1"]);
+  const jsonRun = sfdAsync(["query", "rows", "--limit", "1", "--csv", "--json"]);
+  const emptyRun = sfdAsync(["query", "empty", "--csv"]);
+  const limits = ["0", "abc", "-1", "1.5", "Infinity", "9007199254740992"];
+  const limitRuns = limits.map(limit => sfdAsync(["query", "rows", `--limit=${limit}`]));
+  const csv = await csvRun;
   assert.equal(csv.status, 0, csv.stderr);
   assert.equal(csv.stdout, "Name,Owner.Name\nA,User\n");
   assert.equal(csv.stderr, trailer);
-  const uncapped = sfd(["query", "rows", "--csv", "--no-limit"]);
+  const uncapped = await uncappedRun;
   assert.equal(uncapped.status, 0, uncapped.stderr);
   assert.equal(uncapped.stdout, "Name,Owner.Name\nA,User\nB,\n");
   assert.equal(uncapped.stderr, "");
-  const text = sfd(["query", "rows", "--limit", "1"]);
+  const text = await textRun;
   assert.equal(text.status, 0, text.stderr);
   assert.ok(text.stdout.endsWith("\n" + trailer));
   assert.equal(JSON.parse(text.stdout.slice(0, -trailer.length)).records.length, 1);
   assert.equal(text.stderr, "");
-  const json = sfd(["query", "rows", "--limit", "1", "--csv", "--json"]);
+  const json = await jsonRun;
   assert.equal(json.status, 0, json.stderr);
   assert.equal(JSON.parse(json.stdout).result.truncated, true);
   assert.equal(JSON.parse(json.stdout).result.records.length, 1);
   assert.equal(json.stderr, "");
-  const empty = sfd(["query", "empty", "--csv"]);
+  const empty = await emptyRun;
   assert.equal(empty.status, 0, empty.stderr);
   assert.equal(empty.stdout, "");
-  for (const limit of ["0", "abc", "-1", "1.5", "Infinity", "9007199254740992"]) {
-    const result = sfd(["query", "rows", `--limit=${limit}`]);
+  for (const [index, limit] of limits.entries()) {
+    const result = await limitRuns[index];
     assert.equal(result.status, 2, result.stderr);
     assert.match(result.stderr, /--limit must be a positive integer/);
     assert.equal(result.stdout, "");
@@ -416,53 +466,71 @@ test("org list dispatches without a target org, renders text and returns the pub
   assert.equal(JSON.parse(display.stdout).result.alias, "other");
 });
 
-test("metadata CLI renders types, members and details and passes selectors", () => {
-  const types = sfd(["list-metadata-types"]);
+test("metadata CLI renders types, members and details and passes selectors", async () => {
+  const typesRun = sfdAsync(["list-metadata-types"]);
+  const typesJsonRun = sfdAsync(["list-metadata-types", "--json"]);
+  const flowRun = sfdAsync(["list-metadata", "-m", "Flow"]);
+  const detailsRun = sfdAsync(["list-metadata", "-m", "Flow", "--details"]);
+  const multipleRun = sfdAsync(["list-metadata", "-m", "Flow,Layout", "-m", "ApexClass", "-o", "other", "--json"]);
+  const folderRun = sfdAsync(["list-metadata", "-m", "Report", "--folder", "Public"]);
+  const invalidArgs = [["list-metadata"], ["list-metadata", "-m", ","], ["list-metadata", "-m", "Report,Dashboard", "--folder", "x"]];
+  const invalidRuns = invalidArgs.map(args => sfdAsync(args));
+  const badModes = [[], ["--json"]];
+  const badRuns = badModes.map(json => sfdAsync(["list-metadata", "-m", "ApexClas", ...json]));
+  const types = await typesRun;
   assert.equal(types.status, 0, types.stderr);
   assert.equal(types.stdout, "1 metadata types (API v67.0)\nApexClass\n");
-  assert.equal(JSON.parse(sfd(["list-metadata-types", "--json"]).stdout).result.cached, true);
-  assert.equal(sfd(["list-metadata", "-m", "Flow"]).stdout, "Name\n");
-  assert.equal(sfd(["list-metadata", "-m", "Flow", "--details"]).stdout, "Name  unmanaged\n");
-  const multiple = sfd(["list-metadata", "-m", "Flow,Layout", "-m", "ApexClass", "-o", "other", "--json"]);
+  assert.equal(JSON.parse((await typesJsonRun).stdout).result.cached, true);
+  assert.equal((await flowRun).stdout, "Name\n");
+  assert.equal((await detailsRun).stdout, "Name  unmanaged\n");
+  const multiple = await multipleRun;
   assert.equal(multiple.status, 0, multiple.stderr);
   assert.deepEqual(JSON.parse(multiple.stdout).result.types, ["Flow", "Layout", "ApexClass"]);
   assert.equal(JSON.parse(multiple.stdout).result.org, "other");
-  const folder = sfd(["list-metadata", "-m", "Report", "--folder", "Public"]);
+  const folder = await folderRun;
   assert.equal(folder.status, 0, folder.stderr);
   assert.equal(folder.stdout, "Public/Name\n");
-  for (const args of [["list-metadata"], ["list-metadata", "-m", ","], ["list-metadata", "-m", "Report,Dashboard", "--folder", "x"]]) {
-    assert.equal(sfd(args).status, 2);
+  for (const [index, args] of invalidArgs.entries()) {
+    assert.equal((await invalidRuns[index]).status, 2);
   }
-  for (const json of [[], ["--json"]]) {
-    const bad = sfd(["list-metadata", "-m", "ApexClas", ...json]);
+  for (const [index, json] of badModes.entries()) {
+    const bad = await badRuns[index];
     assert.equal(bad.status, 2);
     assert.match(json.length ? bad.stdout : bad.stderr, /Did you mean ApexClass/);
   }
 });
 
-test('--sf-json prints envelopes without stderr and validates combinations', () => {
-  for (const args of [['query', 'q'], ['describe', 'Account'], ['org'], ['org', 'list']]) {
-    const result = sfd([...args, '--sf-json']);
+test('--sf-json prints envelopes without stderr and validates combinations', async () => {
+  const envelopeCases = [['query', 'q'], ['describe', 'Account'], ['org'], ['org', 'list']];
+  const envelopeRuns = envelopeCases.map(args => sfdAsync([...args, '--sf-json']));
+  const queryRun = sfdAsync(['query', 'q', '--sf-json']);
+  const describeRun = sfdAsync(['describe', 'Account', '--sf-json']);
+  const queryErrorRun = sfdAsync(['query', 'bad', '--sf-json']);
+  const badRun = sfdAsync(['apex', '--sf-json'], { input: 'bad code' });
+  const invalidCases = [['query', 'q', '--csv'], ['query', 'q', '--json'], ['query', 'q', '--limit', '1'], ['status'], ['test'], ['query'], ['hook', 'check', 'sf org display'], ['discover']];
+  const invalidRuns = invalidCases.map(args => sfdAsync([...args, '--sf-json']));
+  for (const [index, args] of envelopeCases.entries()) {
+    const result = await envelopeRuns[index];
     assert.equal(result.status, 0, result.stderr);
     const envelope = JSON.parse(result.stdout);
     assert.equal(envelope.status, 0);
     assert.ok(Array.isArray(envelope.warnings));
     assert.equal(result.stderr, '');
   }
-  const query = JSON.parse(sfd(['query', 'q', '--sf-json']).stdout);
+  const query = JSON.parse((await queryRun).stdout);
   assert.deepEqual(query.result.records[0].attributes, { type: 'Account' });
   assert.deepEqual(query.warnings, []);
-  assert.equal(JSON.parse(sfd(['describe', 'Account', '--sf-json']).stdout).result.full, true);
-  const queryError = sfd(['query', 'bad', '--sf-json']);
+  assert.equal(JSON.parse((await describeRun).stdout).result.full, true);
+  const queryError = await queryErrorRun;
   assert.equal(queryError.status, 1);
   assert.equal(queryError.stderr, '');
   assert.deepEqual(JSON.parse(queryError.stdout), { name: 'INVALID_FIELD', message: 'Invalid field', exitCode: 1, context: 'DataSoqlQueryCommand', data: { message: 'Invalid field', errorCode: 'INVALID_FIELD' }, warnings: [], code: '1', status: 1, commandName: 'DataSoqlQueryCommand' });
-  const bad = sfd(['apex', '--sf-json'], 'bad code');
+  const bad = await badRun;
   assert.equal(bad.status, 1);
   assert.equal(JSON.parse(bad.stdout).name, 'executeCompileFailure');
   assert.equal(bad.stderr, '');
-  for (const args of [['query', 'q', '--csv'], ['query', 'q', '--json'], ['query', 'q', '--limit', '1'], ['status'], ['test'], ['query'], ['hook', 'check', 'sf org display'], ['discover']]) {
-    const result = sfd([...args, '--sf-json']);
+  for (const [index, args] of invalidCases.entries()) {
+    const result = await invalidRuns[index];
     assert.equal(result.status, 2, result.stdout);
     assert.equal(JSON.parse(result.stdout).exitCode, 2);
     assert.equal(result.stderr, '');
@@ -867,7 +935,7 @@ test("direct plugin commands keep exit 4, the confirm hint and single-use --conf
   assert.equal(sfd([...args, "--confirm", hash]).status, 4);
 });
 
-test("direct plugin commands share request args and progress format with sfd op", t => {
+test("direct plugin commands share request args and progress format with sfd op", async t => {
   assert.deepEqual(
     pluginRequestArgs({ operation: "echo.write", options: { n: 1 }, targetOrg: "dev", cwd: "/proj", confirm: "abc", plan: true }),
     { operation: "echo.write", options: { n: 1 }, targetOrg: "dev", cwd: "/proj", confirm: "abc", mode: "plan" }
@@ -886,52 +954,59 @@ test("direct plugin commands share request args and progress format with sfd op"
   );
   writeFileSync(join(root, "cli.json"), JSON.stringify(table));
   const local = { ...env, SFD_RUNTIME_DIR: mkdtempSync(join(tmpdir(), "sfd-cli-progress-")), SFD_PLUGIN_PATHS: root };
-  const sfd = args => spawnSync(process.execPath, [bin, ...args], { env: local, cwd: projectDir, encoding: "utf8" });
-  t.after(() => {
-    sfd(["stop"]);
+  const runLocal = args => sfdAsync(args, { env: local, cwd: projectDir });
+  t.after(async () => {
+    await sfdAsync(["stop"], { env: local, cwd: projectDir });
     rmSync(root, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
     rmSync(local.SFD_RUNTIME_DIR, { recursive: true, force: true });
   });
-  const opRun = sfd(["op", "echo.slow"]);
-  const directRun = sfd(["echo", "slow"]);
+  const opRun = await runLocal(["op", "echo.slow"]);
   assert.equal(opRun.status, 0, opRun.stderr);
-  assert.equal(directRun.status, 0, directRun.stderr);
-  assert.match(opRun.stderr, /^progress: wait 0\/1 /m);
-  assert.equal(directRun.stderr, opRun.stderr);
-  const quietRun = sfd(["echo", "slow", "--quiet"]);
-  assert.equal(quietRun.status, 0, quietRun.stderr);
-  assert.equal(quietRun.stderr, "");
-
-  // Equivalent write inputs through both CLI entry points produce the same plan
-  // hash, accept cross-form --confirm, and enforce single-use across forms.
   const pairFor = n => [
     ["op", "echo.write", "-o", "policy-prod", "--options-json", JSON.stringify({ n })],
     ["echo", "write", "-o", "policy-prod", "--n", String(n)]
   ];
   const [op7, direct7] = pairFor(7);
-  const opPlan7 = sfd([...op7, "--plan", "--json"]);
-  const directPlan7 = sfd([...direct7, "--plan", "--json"]);
-  assert.equal(opPlan7.status, 0, opPlan7.stderr);
-  assert.equal(directPlan7.status, 0, directPlan7.stderr);
-  const hash7 = JSON.parse(opPlan7.stdout).policy.hash;
-  assert.match(hash7, /^[a-f0-9]{12}$/);
-  assert.equal(JSON.parse(directPlan7.stdout).policy.hash, hash7);
-  const confirmDirect7 = sfd([...direct7, "--confirm", hash7]);
-  assert.equal(confirmDirect7.status, 0, confirmDirect7.stderr);
-  assert.equal(sfd([...op7, "--confirm", hash7]).status, 4);
-
   const [op8, direct8] = pairFor(8);
-  const directPlan8 = sfd([...direct8, "--plan", "--json"]);
-  const opPlan8 = sfd([...op8, "--plan", "--json"]);
-  assert.equal(directPlan8.status, 0, directPlan8.stderr);
-  assert.equal(opPlan8.status, 0, opPlan8.stderr);
-  const hash8 = JSON.parse(directPlan8.stdout).policy.hash;
-  assert.notEqual(hash8, hash7);
-  assert.equal(JSON.parse(opPlan8.stdout).policy.hash, hash8);
-  const confirmOp8 = sfd([...op8, "--confirm", hash8]);
-  assert.equal(confirmOp8.status, 0, confirmOp8.stderr);
-  assert.equal(sfd([...direct8, "--confirm", hash8]).status, 4);
+  const directRunRun = runLocal(["echo", "slow"]);
+  const quietRunRun = runLocal(["echo", "slow", "--quiet"]);
+  const plan7Run = Promise.all([runLocal([...op7, "--plan", "--json"]), runLocal([...direct7, "--plan", "--json"])]);
+  const plan8Run = Promise.all([runLocal([...direct8, "--plan", "--json"]), runLocal([...op8, "--plan", "--json"])]);
+  const directRun = await directRunRun;
+  assert.equal(directRun.status, 0, directRun.stderr);
+  assert.match(opRun.stderr, /^progress: wait 0\/1 /m);
+  assert.equal(directRun.stderr, opRun.stderr);
+  const quietRun = await quietRunRun;
+  assert.equal(quietRun.status, 0, quietRun.stderr);
+  assert.equal(quietRun.stderr, "");
+
+  // Equivalent write inputs through both CLI entry points produce the same plan
+  // hash, accept cross-form --confirm, and enforce single-use across forms.
+  const pair7 = (async () => {
+    const [opPlan7, directPlan7] = await plan7Run;
+    assert.equal(opPlan7.status, 0, opPlan7.stderr);
+    assert.equal(directPlan7.status, 0, directPlan7.stderr);
+    const hash7 = JSON.parse(opPlan7.stdout).policy.hash;
+    assert.match(hash7, /^[a-f0-9]{12}$/);
+    assert.equal(JSON.parse(directPlan7.stdout).policy.hash, hash7);
+    const confirmDirect7 = await runLocal([...direct7, "--confirm", hash7]);
+    assert.equal(confirmDirect7.status, 0, confirmDirect7.stderr);
+    assert.equal((await runLocal([...op7, "--confirm", hash7])).status, 4);
+    return hash7;
+  })();
+  const pair8 = (async () => {
+    const [directPlan8, opPlan8] = await plan8Run;
+    assert.equal(directPlan8.status, 0, directPlan8.stderr);
+    assert.equal(opPlan8.status, 0, opPlan8.stderr);
+    const hash8 = JSON.parse(directPlan8.stdout).policy.hash;
+    assert.notEqual(hash8, await pair7);
+    assert.equal(JSON.parse(opPlan8.stdout).policy.hash, hash8);
+    const confirmOp8 = await runLocal([...op8, "--confirm", hash8]);
+    assert.equal(confirmOp8.status, 0, confirmOp8.stderr);
+    assert.equal((await runLocal([...direct8, "--confirm", hash8])).status, 4);
+  })();
+  await Promise.all([pair7, pair8]);
 });
 
 test("plugin CLI --plan issues a hash and --confirm applies through the host gate", () => {
@@ -946,7 +1021,7 @@ test("plugin CLI --plan issues a hash and --confirm applies through the host gat
 });
 
 
-test("plugin partial failures retain output and approval precedence on both command paths", t => {
+test("plugin partial failures retain output and approval precedence on both command paths", async t => {
   const root = mkdtempSync(join(tmpdir(), "sfd-echo-partial-"));
   cpSync(env.SFD_PLUGIN_PATHS, root, { recursive: true });
   const table = JSON.parse(readFileSync(join(root, "cli.json"), "utf8"));
@@ -956,28 +1031,39 @@ test("plugin partial failures retain output and approval precedence on both comm
   ] });
   writeFileSync(join(root, "cli.json"), JSON.stringify(table));
   const local = { ...env, SFD_RUNTIME_DIR: mkdtempSync(join(tmpdir(), "sfd-cli-partial-")), SFD_PLUGIN_PATHS: root };
-  const sfd = (args, input) => spawnSync(process.execPath, [bin, ...args], { env: local, input, encoding: "utf8" });
-  t.after(() => { sfd(["stop"]); rmSync(root, { recursive: true, force: true }); rmSync(local.SFD_RUNTIME_DIR, { recursive: true, force: true }); });
-  for (const args of [
+  const runLocal = args => sfdAsync(args, { env: local });
+  t.after(async () => {
+    await sfdAsync(["stop"], { env: local });
+    rmSync(root, { recursive: true, force: true });
+    rmSync(local.SFD_RUNTIME_DIR, { recursive: true, force: true });
+  });
+  const forms = [
     ["op", "echo.partial", "--options-json", '{"planCount":2,"applyCount":2}'],
     ["echo", "partial", "--plan-count", "2", "--apply-count", "2"],
-  ]) {
-    const preview = sfd([...args, "--plan"]);
+  ];
+  const firstPreview = await runLocal([...forms[0], "--plan"]);
+  const previewRuns = [Promise.resolve(firstPreview), runLocal([...forms[1], "--plan"])];
+  const appliedRuns = forms.map(args => runLocal(args));
+  const flagCases = [["--json"], ["--plan", "--json"]];
+  const flaggedRuns = forms.map(args => flagCases.map(flags => runLocal([...args, ...flags])));
+  const policyRuns = forms.map(args => runLocal([...args, "-o", "policy-prod"]));
+  for (const [index, args] of forms.entries()) {
+    const preview = await previewRuns[index];
     assert.equal(preview.status, 1, preview.stderr);
     assert.ok(preview.stdout, JSON.stringify(preview));
     assert.equal(JSON.parse(preview.stdout).summary, "partial write");
     assert.match(preview.stderr, /warning: plan notice[\s\S]*failed: 2 item\(s\)[\s\S]*policy: allow/);
-    const applied = sfd(args);
+    const applied = await appliedRuns[index];
     assert.equal(applied.status, 1, applied.stderr);
     assert.equal(JSON.parse(applied.stdout).applied, true);
     assert.match(applied.stderr, /warning: plan notice[\s\S]*failed: 2 item\(s\)/);
-    for (const flags of [["--json"], ["--plan", "--json"]]) {
-      const result = sfd([...args, ...flags]);
+    for (const [flagIndex, flags] of flagCases.entries()) {
+      const result = await flaggedRuns[index][flagIndex];
       assert.equal(result.status, 1, result.stderr);
       assert.equal(JSON.parse(result.stdout).failures, 2);
       assert.equal(result.stderr, "");
     }
-    assert.equal(sfd([...args, "-o", "policy-prod"]).status, 4);
+    assert.equal((await policyRuns[index]).status, 4);
   }
 });
 
@@ -1048,21 +1134,36 @@ test("startup exceptions exit nonzero", () => {
   assert.match(result.stderr, /ERR_MODULE_NOT_FOUND/);
 });
 
-test("rest prints nothing for an empty body and keeps non-empty bodies", () => {
-  for (const method of ["PATCH", "DELETE"]) {
+test("rest prints nothing for an empty body and keeps non-empty bodies", async () => {
+  const methods = ["PATCH", "DELETE"];
+  const pending = new Map();
+  const start = (method, url, json = false) => {
+    const key = `${method} ${url} ${json}`;
+    if (!pending.has(key)) pending.set(key, sfdAsync(["rest", url, "-X", method, ...(json ? ["--json"] : [])]));
+    return pending.get(key);
+  };
+  for (const method of methods) {
     for (const url of ["/empty", "/blank"]) {
-      const text = sfd(["rest", url, "-X", method]);
+      start(method, url);
+      start(method, url, true);
+    }
+    start(method, "/full");
+    start(method, "/full", true);
+  }
+  for (const method of methods) {
+    for (const url of ["/empty", "/blank"]) {
+      const text = await start(method, url);
       assert.equal(text.status, 0, text.stderr);
       assert.equal(text.stdout, "", `${method} ${url}`);
       assert.equal(text.stderr, "");
-      const json = sfd(["rest", url, "-X", method, "--json"]);
+      const json = await start(method, url, true);
       assert.equal(json.status, 0, json.stderr);
       assert.deepEqual(JSON.parse(json.stdout), { status: 0, result: null });
     }
-    const body = sfd(["rest", "/full", "-X", method]);
+    const body = await start(method, "/full");
     assert.equal(body.status, 0, body.stderr);
     assert.deepEqual(JSON.parse(body.stdout), { method, url: "/full" });
-    assert.deepEqual(JSON.parse(sfd(["rest", "/full", "-X", method, "--json"]).stdout), { status: 0, result: { method, url: "/full" } });
+    assert.deepEqual(JSON.parse((await start(method, "/full", true)).stdout), { status: 0, result: { method, url: "/full" } });
   }
 });
 

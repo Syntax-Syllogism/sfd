@@ -358,6 +358,7 @@ export function formatTests(summary, org) {
   for (const c of summary.coverage ?? []) {
     lines.push(`  ${c.percentage.padStart(4)} ${c.name}${c.uncoveredLines.length ? ` uncovered: ${c.uncoveredLines.join(",")}` : ""}`);
   }
+  if (summary.logNotice) lines.push(summary.logNotice);
   if (summary.logs?.length) {
     lines.push("Logs:");
     for (const log of summary.logs) {
