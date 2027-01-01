@@ -1,0 +1,8 @@
+{
+  "status": 0,
+  "result": {
+    "sessionId": "00000000-0000-4000-8000-000000000010",
+    "tracesPath": "/home/dev/project/.sfdx/agents/0Xx000000000000013/sessions/00000000-0000-4000-8000-000000000010"
+  },
+  "warnings": []
+}

@@ -1240,3 +1240,260 @@ test("impact CLI routes graph output and validates the format flag", () => {
   }
   assert.match(sfd(["impact", "--help"]).stdout, /--graph mermaid\|dot/);
 });
+
+test("plugin group, subgroup, command help, --help prefixes and friendly errors work end-to-end", t => {
+  const root = mkdtempSync(join(tmpdir(), "sfd-warden-fixture-"));
+  const localRuntime = mkdtempSync(join(tmpdir(), "sfd-warden-runtime-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(localRuntime, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    name: "sfd-plugin-warden-fixture",
+    version: "1.0.0",
+    type: "module",
+    sfd: { apiVersion: 0, operations: "./ops.mjs", cli: "./cli.json" }
+  }));
+  writeFileSync(join(root, "ops.mjs"), `
+const schema = { shape: { type: {} }, safeParse: v => ({ success: true, data: v }) };
+export default {
+  apiVersion: 0,
+  operations: [
+    { kind: "read", descriptor: { id: "warden.access", cliId: "warden:access", title: "Access", summary: "Audit access", effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema }, async run() { return { ok: true }; } },
+    { kind: "read", descriptor: { id: "warden.persona-diff", cliId: "warden:persona:diff", title: "Diff", summary: "Diff personas", effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema }, async run() { return { ok: true }; } },
+    { kind: "read", descriptor: { id: "warden.persona-list", cliId: "warden:persona:list", title: "List", summary: "List personas", effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema }, async run() { return { ok: true }; } },
+    { kind: "write", descriptor: { id: "warden.provision", cliId: "warden:provision", title: "Provision", summary: "Provision access", effects: ["org-write"], requiresOrg: "none", requiresProject: false, retry: "unsafe", optionsSchema: schema }, async plan() { return { summary: "noop" }; }, async apply() { return { ok: true }; } }
+  ]
+};
+`);
+  writeFileSync(join(root, "cli.json"), JSON.stringify({
+    apiVersion: 0,
+    commands: [
+      {
+        operation: "warden.access",
+        name: ["warden", "access"],
+        summary: "Audit access",
+        description: "Inspect effective user permissions.",
+        notes: ["Provide --type to narrow results."],
+        examples: [{ command: "sfd warden access --type role", description: "Audit roles" }],
+        agentTip: ": run before provisioning",
+        docs: "https://example.com/warden/access",
+        flags: [
+          { name: "target-org", char: "o", type: "string" },
+          { name: "type", type: "string", required: true, choices: ["user", "role"], default: "user", description: "Entry kind", option: "type" }
+        ]
+      },
+      { operation: "warden.persona-diff", name: ["warden", "persona", "diff"], summary: "Diff personas", flags: [{ name: "target-org", char: "o", type: "string" }] },
+      { operation: "warden.persona-list", name: ["warden", "persona", "list"], summary: "List personas", flags: [] },
+      { operation: "warden.provision", name: ["warden", "provision"], summary: "Provision access", flags: [] }
+    ]
+  }));
+  const localEnv = { ...env, SFD_RUNTIME_DIR: localRuntime, SFD_PLUGIN_PATHS: root };
+  const runLocal = args => spawnSync(process.execPath, [bin, ...args], { env: localEnv, encoding: "utf8" });
+
+  // Top-level --help lists plugin prefix without starting daemon.
+  const topHelp = runLocal(["--help"]);
+  assert.equal(topHelp.status, 0, topHelp.stderr);
+  assert.match(topHelp.stdout, /Plugins:\n  warden\s+Run 'sfd warden --help' for commands/);
+  assert.equal(existsSync(socketPath(localRuntime)), false);
+
+  // Group help matches across all four invocations.
+  const groupOutputs = [["warden"], ["warden", "--help"], ["warden", "-h"], ["help", "warden"]].map(args => {
+    const res = runLocal(args);
+    assert.equal(res.status, 0, `${args.join(" ")}: ${res.stderr}`);
+    return res.stdout;
+  });
+  for (const out of groupOutputs) assert.equal(out, groupOutputs[0]);
+  assert.match(groupOutputs[0], /Usage: sfd warden <command> \[flags\]/);
+  assert.match(groupOutputs[0], /persona:/);
+
+  // Subgroup help matches across all three invocations.
+  const subOutputs = [["warden", "persona"], ["warden", "persona", "--help"], ["help", "warden", "persona"]].map(args => {
+    const res = runLocal(args);
+    assert.equal(res.status, 0, `${args.join(" ")}: ${res.stderr}`);
+    return res.stdout;
+  });
+  for (const out of subOutputs) assert.equal(out, subOutputs[0]);
+  assert.match(subOutputs[0], /warden persona diff/);
+  assert.match(subOutputs[0], /warden persona list/);
+
+  // Command manual renders metadata with single -o.
+  const manual = runLocal(["warden", "access", "--help"]);
+  assert.equal(manual.status, 0, manual.stderr);
+  assert.equal((manual.stdout.match(/-o, --target-org/g) ?? []).length, 1);
+  assert.match(manual.stdout, /--type <user\|role>/);
+  assert.match(manual.stdout, /Inspect effective user permissions\./);
+  assert.match(manual.stdout, /Notes:\n  - Provide --type to narrow results\./);
+  assert.match(manual.stdout, /Examples:\n  sfd warden access --type role\n    Audit roles/);
+  assert.match(manual.stdout, /Tips for agents:\n  run before provisioning/);
+  assert.match(manual.stdout, /Docs: https:\/\/example\.com\/warden\/access/);
+
+  // Unknown subcommand under prefix points to group help and exits 2.
+  for (const args of [["warden", "doctor"], ["warden", "doctor", "--help"]]) {
+    const res = runLocal(args);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /Unknown command 'sfd warden doctor'\. Run 'sfd warden --help'\./);
+  }
+
+  // --dry-run points to --plan even on a cold cache.
+  const dryRun = runLocal(["warden", "provision", "--dry-run"]);
+  assert.equal(dryRun.status, 2);
+  assert.match(dryRun.stderr, /Use --plan to preview changes\./);
+
+  // Invalid choice exits 2 with valid values.
+  const badChoice = runLocal(["warden", "access", "--type", "bogus"]);
+  assert.equal(badChoice.status, 2);
+  assert.match(badChoice.stderr, /Invalid value 'bogus' for --type\. Valid values: user, role\./);
+  assert.equal(existsSync(socketPath(localRuntime)), false);
+});
+
+test("direct plugin subgroup help resolves exact commands and subgroups before shorter commands", t => {
+  const root = mkdtempSync(join(tmpdir(), "sfd-subgroup-fixture-"));
+  const localRuntime = mkdtempSync(join(tmpdir(), "sfd-subgroup-runtime-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(localRuntime, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    name: "sfd-plugin-subgroup-fixture",
+    version: "1.0.0",
+    type: "module",
+    sfd: { apiVersion: 0, operations: "./ops.mjs", cli: "./cli.json" }
+  }));
+  writeFileSync(join(root, "ops.mjs"), `
+const schema = { shape: {}, safeParse: v => ({ success: true, data: v }) };
+export default {
+  apiVersion: 0,
+  operations: [
+    { kind: "read", descriptor: { id: "foo.run", cliId: "foo", title: "Foo", summary: "Run foo", effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema }, async run() { return { ok: true }; } },
+    { kind: "read", descriptor: { id: "foo.bar.baz", cliId: "foo:bar:baz", title: "Baz", summary: "Run baz", effects: ["read"], requiresOrg: "none", requiresProject: false, retry: "safe", optionsSchema: schema }, async run() { return { ok: true }; } }
+  ]
+};
+`);
+  writeFileSync(join(root, "cli.json"), JSON.stringify({
+    apiVersion: 0,
+    commands: [
+      { operation: "foo.run", name: ["foo"], summary: "Run foo", flags: [] },
+      { operation: "foo.bar.baz", name: ["foo", "bar", "baz"], summary: "Run baz", flags: [] }
+    ]
+  }));
+  const localEnv = { ...env, SFD_RUNTIME_DIR: localRuntime, SFD_PLUGIN_PATHS: root };
+  const runLocal = args => spawnSync(process.execPath, [bin, ...args], { env: localEnv, encoding: "utf8" });
+
+  // Exact commands win.
+  const fooHelp = runLocal(["foo", "--help"]);
+  assert.equal(fooHelp.status, 0, fooHelp.stderr);
+  assert.match(fooHelp.stdout, /Usage: sfd foo \[flags\]/);
+  const bazHelp = runLocal(["foo", "bar", "baz", "--help"]);
+  assert.equal(bazHelp.status, 0, bazHelp.stderr);
+  assert.match(bazHelp.stdout, /Usage: sfd foo bar baz \[flags\]/);
+
+  // Subgroup help matches sfd help foo bar instead of selecting shorter command foo.
+  const barOutputs = [["foo", "bar"], ["foo", "bar", "--help"], ["foo", "bar", "-h"], ["help", "foo", "bar"]].map(args => {
+    const res = runLocal(args);
+    assert.equal(res.status, 0, `${args.join(" ")}: ${res.stderr}`);
+    return res.stdout;
+  });
+  for (const out of barOutputs) assert.equal(out, barOutputs[0]);
+  assert.match(barOutputs[0], /Usage: sfd foo bar <command> \[flags\]/);
+  assert.match(barOutputs[0], /foo bar baz/);
+
+  // Unknown nested descendants point to the nearest group help rather than shorter command foo.
+  for (const args of [["foo", "bar", "typo"], ["foo", "bar", "typo", "--help"]]) {
+    const res = runLocal(args);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /Unknown command 'sfd foo bar typo'\. Run 'sfd foo bar --help'\./);
+  }
+  const fooTypo = runLocal(["foo", "typo", "--help"]);
+  assert.equal(fooTypo.status, 2);
+  assert.match(fooTypo.stderr, /Unknown command 'sfd foo typo'\. Run 'sfd foo --help'\./);
+  const barOption = runLocal(["foo", "bar", "--bogus"]);
+  assert.equal(barOption.status, 2);
+  assert.match(barOption.stderr, /Unknown option '--bogus' for 'sfd foo bar'\. Run 'sfd foo bar --help'\./);
+
+  // Positional arguments with --help still fail with exit 2.
+  const helpPositional = runLocal(["foo", "--help", "extra"]);
+  assert.equal(helpPositional.status, 2);
+  assert.match(helpPositional.stderr, /does not accept positional arguments/);
+
+  // Single argv tokens containing multiple command words must not select the operation or drop trailing flags.
+  for (const args of [["foo bar baz", "--plan"], ["foo bar baz", "--help"]]) {
+    const res = runLocal(args);
+    assert.equal(res.status, 2, `${JSON.stringify(args)}: ${res.stderr}`);
+    assert.match(res.stderr, /Unknown command: foo bar baz\. Run sfd --help\./);
+  }
+  for (const args of [["foo", "bar baz", "--plan"], ["foo", "bar baz", "--help"]]) {
+    const res = runLocal(args);
+    assert.equal(res.status, 2, `${JSON.stringify(args)}: ${res.stderr}`);
+    assert.match(res.stderr, /Unknown command 'sfd foo bar baz'\. Run 'sfd foo --help'\./);
+  }
+  assert.equal(existsSync(socketPath(localRuntime)), false);
+});
+
+test("read: ask policy still allows --confirm <hash> re-run of a read-only plugin command", t => {
+  const localRuntime = mkdtempSync(join(tmpdir(), "sfd-cli-read-ask-"));
+  const policyFile = join(localRuntime, "policy.json");
+  writeFileSync(policyFile, JSON.stringify({
+    version: 1,
+    rules: {
+      scratch: { read: "ask" },
+      sandbox: { read: "ask" },
+      production: { read: "ask" }
+    }
+  }));
+  const localEnv = { ...env, SFD_RUNTIME_DIR: localRuntime, SFD_POLICY: policyFile };
+  const runLocal = args => spawnSync(process.execPath, [bin, ...args], { env: localEnv, encoding: "utf8" });
+  t.after(() => {
+    runLocal(["stop"]);
+    rmSync(localRuntime, { recursive: true, force: true });
+  });
+  const first = runLocal(["echo", "say", "--text", "hi", "-o", "policy-prod"]);
+  assert.equal(first.status, 4, first.stderr);
+  const hash = /--confirm ([a-f0-9]{12})/.exec(first.stderr)?.[1];
+  assert.ok(hash, first.stderr);
+  const confirmed = runLocal(["echo", "say", "--text", "hi", "-o", "policy-prod", "--confirm", hash]);
+  assert.equal(confirmed.status, 0, confirmed.stderr);
+  assert.equal(JSON.parse(confirmed.stdout).text, "hi");
+});
+
+test("partial failures render what worked and exit 68 in plain and sf-compatible output", () => {
+  const plain = sfd(["org", "assign", "permset", "-n", "A", "-n", "B"]);
+  assert.equal(plain.status, 68, plain.stderr);
+  assert.equal(plain.stdout, "assigned A to user\nfailed for user: no B\n");
+  const compatible = sfd(["org", "assign", "permset", "-n", "A", "--sf-json"]);
+  assert.equal(compatible.status, 0, compatible.stderr);
+  assert.deepEqual(JSON.parse(compatible.stdout), { status: 0, result: { successes: [{ name: "user", value: "A" }], failures: [] }, warnings: [] });
+  const partial = sfd(["org", "assign", "permset", "-n", "A", "-n", "B", "--sf-json"]);
+  assert.equal(partial.status, 68, partial.stderr);
+  assert.deepEqual(JSON.parse(partial.stdout), { status: 68, result: { successes: [{ name: "user", value: "A" }], failures: [{ name: "user", message: "no B" }] }, warnings: [] });
+
+  const project = mkdtempSync(join(tmpdir(), "sfd-cli-agent-"));
+  writeFileSync(join(project, "sfdx-project.json"), "{}");
+  const ended = spawnSync(process.execPath, [bin, "agent", "preview", "end", "--all", "-p"], { env, cwd: project, encoding: "utf8" });
+  assert.equal(ended.status, 68, ended.stderr);
+  assert.equal(ended.stdout, "ended session a; traces: /traces/a\n");
+  assert.equal(ended.stderr, "PreviewEndPartialFailure: Failed to end 1 session(s)\n");
+});
+
+test("agent test results exits 1 for an errored case, and 0 in sf's JSON envelope as sf does", () => {
+  const plain = sfd(["agent", "test", "results", "-i", "4KB1"]);
+  assert.equal(plain.status, 1, plain.stderr);
+  assert.equal(plain.stdout, "status: COMPLETED\n#1 ERROR\npassed 0/1\n");
+  const compatible = sfd(["agent", "test", "results", "-i", "4KB1", "--sf-json"]);
+  assert.equal(compatible.status, 0, compatible.stderr);
+  const envelope = JSON.parse(compatible.stdout);
+  assert.equal(envelope.status, 0);
+  assert.equal(envelope.result.testCases[0].status, "ERROR");
+});
+
+test("a completed agent test run or resume prints only the report on stdout", async () => {
+  const reports = { json: '{"status":"COMPLETED"}', junit: '<?xml version="1.0"?>\n<testsuites></testsuites>', tap: "TAP version 14\n1..0", human: "0 test cases" };
+  const calls = [["run", "-n", "T", "-w", "1"], ["resume", "-i", "4KB1"]]
+    .flatMap(args => Object.keys(reports).map(format => ({ args: ["agent", "test", ...args, "--result-format", format], format })));
+  await Promise.all(calls.map(async ({ args, format }) => {
+    const result = await sfdAsync(args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `${reports[format]}\n`, args.join(" "));
+    assert.match(result.stderr, /^run id: 4KB1$/m, args.join(" "));
+  }));
+});

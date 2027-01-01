@@ -72,6 +72,8 @@ const mappings = cliCommands
     op: command.op,
     flags: command.sf.flags,
     ...(command.sf.required ? { required: command.sf.required } : {}),
+    ...(command.sf.requiredFlags ? { requiredFlags: command.sf.requiredFlags } : {}),
+    ...(command.sf.oneOf ? { oneOf: command.sf.oneOf } : {}),
     ...(command.sf.positional ? { positional: command.sf.positional } : {})
   }))
   .sort((a, b) => b.sf.split(" ").length - a.sf.split(" ").length);
@@ -136,9 +138,42 @@ function mapArgs(argv, quoteValue, table) {
   }
   if (mapping.sfd === "org list" && !seen.has("skip-connection-status")) output.push("--status");
   if (mapping.required && !seen.has(mapping.required)) return skip(`missing required ${mapping.required} flag`);
+  const given = (/** @type {string} */ name) => seen.has(mapping.flags.find((/** @type {any[]} */ f) => f[0].split(" ").includes(name))[0].split(" ")[0]);
   for (const name of mapping.requiredFlags ?? []) {
-    const key = mapping.flags.find((/** @type {any[]} */ f) => f[0].split(" ").includes(name))[0].split(" ")[0];
-    if (!seen.has(key)) return skip(`missing required --${name} flag`);
+    if (!given(name)) return skip(`missing required --${name} flag`);
+  }
+  if (mapping.oneOf && mapping.oneOf.filter(given).length !== 1) return skip(`needs exactly one of --${mapping.oneOf.join(" or --")}`);
+  if (mapping.sfd === "agent activate") {
+    const version = seen.get("version")?.[0];
+    if (version !== undefined) {
+      const number = Number(version);
+      if (!/^\d+$/.test(version) || !Number.isSafeInteger(number) || number <= 0) return skip("activation version must be a positive integer");
+    }
+    // Without --json, sf asks which version to activate; sfd would pick one itself.
+    if (version === undefined && !seen.has("json")) return skip("sf prompts for a version without --version");
+  }
+  // sf's parser refuses bad enum values, so leave its own error to it.
+  if (!mapping.plugin && mapping.sfd.startsWith("agent test ")) {
+    const format = seen.get("result-format")?.[0];
+    if (format !== undefined && !["human", "json", "junit", "tap"].includes(format)) return skip(`unsupported result format ${format}`);
+    const runner = seen.get("test-runner")?.[0];
+    if (runner !== undefined && !["testing-center", "agentforce-studio"].includes(runner)) return skip(`unsupported test runner ${runner}`);
+  }
+  // sf asks before it replaces a test unless forced, --json or not.
+  if (mapping.sfd === "agent test create" && !seen.has("force-overwrite")) return skip("sf prompts before replacing a test without --force-overwrite");
+  // sf's parser refuses these pairs, so leave its own error to it.
+  if (mapping.sfd === "agent publish authoring-bundle" && seen.has("v") && seen.has("concise")) return skip("verbose and concise are mutually exclusive");
+  if (mapping.sfd === "agent preview end" && seen.has("n") && seen.has("authoring-bundle")) return skip("choose api-name or authoring-bundle");
+  if (mapping.sfd === "agent preview start") {
+    if (seen.has("use-live-actions") && seen.has("simulate-actions")) return skip("action modes are mutually exclusive");
+    if (seen.has("authoring-bundle") && !seen.has("use-live-actions") && !seen.has("simulate-actions")) return skip("an authoring bundle needs an action mode");
+  }
+  if (mapping.sfd === "agent preview end") {
+    // sf prompts before --all without --no-prompt; sfd cannot.
+    if (seen.has("all")) {
+      if (!seen.has("p")) return skip("ending all sessions needs --no-prompt");
+      if (seen.has("session-id")) return skip("choose session-id or all");
+    } else if (["n", "authoring-bundle"].filter(key => seen.has(key)).length !== 1) return skip("needs exactly one of --api-name or --authoring-bundle");
   }
   if (mapping.sfd === "list-metadata" && !seen.has("m")) return skip("metadata listing needs metadata-type");
   if (mapping.sfd === "deploy" && !seen.has("d") && !seen.has("m")) return skip("deploy needs source-dir or metadata");
@@ -238,6 +273,7 @@ function rewritePowerShell(command, table) {
   const mapped = mapArgs(words.slice(1), quotePowerShell, table);
   if (mapped.skip) return mapped;
   if (mapped.apex && !mapped.file) return skip("PowerShell apex run needs a file");
+  if (mapped.subcommand === "agent test results") return skip("agent test results stays with sf for its exit status");
   return { command: mapped.command, reason: "sfd: warm daemon", rewritten: 1, complete: true, skipped: [], policyCalls: [mapped.policyCall] };
 }
 
@@ -295,8 +331,12 @@ function rewriteElement(text, consumed, stdin, whole, table) {
     if (redirects.includes("2>&1")) return skip("stderr merged into consumed output");
     if (mapped.subcommand.startsWith("org") && /accessToken|sfdxAuthUrl/i.test(whole)) return skip("consumer may read a token sfd never prints");
     if (mapped.subcommand === "org list" && words.includes("--skip-connection-status")) mapped.command += " --skip-connection-status";
-    mapped.command = mapped.command.replace(/ --json\b/, "") + " --sf-json";
+    // Only `org list` forwards --json; elsewhere the text may be part of a value.
+    if (mapped.subcommand === "org list") mapped.command = mapped.command.replace(/ --json\b/, "");
+    mapped.command += " --sf-json";
   }
+  // sf's text-mode results exits 0 on an ERROR case, while sfd exits 1; leave plain calls to sf.
+  if (mapped.subcommand === "agent test results" && !consumed) return skip("agent test results stays with sf for its exit status");
   if (!mapped.policyCall.args.org && start) mapped.policyCall.args.org = tokens[0].value.slice("SF_TARGET_ORG=".length);
   const prefix = head.slice(0, tokens[start].start);
   const trailing = heredoc && firstLine >= 0 ? "" : firstLine < 0 ? text.match(/\s*$/)[0] : text.slice(firstLine);

@@ -206,6 +206,9 @@ export interface OpContext {
   sdr(): any;
   apex(): any;
   tracking(): any;
+  /** `@salesforce/agents`; throws when the sf install does not ship it. */
+  agents(): any;
+  yaml(): any;
   /** The connection and org, for operations that need one. */
   conn?: SfConnection;
   org?: SfOrg;
@@ -226,6 +229,27 @@ export interface OpContext {
   /** Per-request state that survives connection retries (deploy ID, limiters). */
   state: Record<string, any>;
 }
+
+/** `org assign permset` and `org assign permsetlicense`. */
+export interface AssignArgs { org?: string; names: string[]; onBehalfOf?: string[]; }
+export interface AgentNameArgs { org?: string; apiName: string; }
+export interface AgentActivateArgs extends AgentNameArgs { version?: number; }
+/** The caller's directory and project, for operations that read or write local files. */
+export interface AgentProjectArgs { org?: string; cwd: string; projectDir: string; }
+export interface AgentCreateArgs extends AgentProjectArgs { name: string; apiName?: string; spec: string; preview?: boolean; }
+export interface AgentBundleArgs extends AgentProjectArgs { apiName: string; }
+export interface AgentPublishArgs extends AgentBundleArgs { skipRetrieve?: boolean; verbose?: boolean; }
+export interface AgentTestOutput { resultFormat?: string; outputDir?: string; verbose?: boolean; }
+export interface AgentTestRunArgs extends AgentTestOutput { org?: string; apiName: string; testRunner?: string; waitMinutes?: number; }
+export interface AgentTestResultsArgs extends AgentTestOutput { org?: string; jobId: string; testRunner?: string; }
+export interface AgentTestResumeArgs extends AgentTestOutput { org?: string; cwd: string; jobId?: string; testRunner?: string; waitMinutes?: number; }
+export interface AgentTestCreateArgs { org?: string; cwd: string; apiName: string; spec: string; preview?: boolean; forceOverwrite?: boolean; testRunner?: string; }
+export interface AgentPreviewStartArgs extends AgentProjectArgs {
+  apiName?: string; authoringBundle?: string; useLiveActions?: boolean; simulateActions?: boolean;
+  contextVariables?: { name: string; type: string; value?: unknown }[];
+}
+export interface AgentPreviewSendArgs extends AgentProjectArgs { apiName?: string; authoringBundle?: string; sessionId?: string; utterance: string; }
+export interface AgentPreviewEndArgs extends AgentProjectArgs { apiName?: string; authoringBundle?: string; sessionId?: string; all?: boolean; }
 
 /** A built-in daemon operation (`src/ops/<name>.mjs`). */
 export interface BuiltinOp<A = any> {

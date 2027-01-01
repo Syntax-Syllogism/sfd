@@ -142,6 +142,12 @@ below apply to POSIX mode. PowerShell uses the subset above.
 | `org list metadata` | `list-metadata` | `-m` / `--metadata-type` required; `--folder` supported. API-version and output-file flags stay with `sf`. |
 | `org list` | `org list --status` | `--skip-connection-status` omits `--status`; `--all` and `--json` carry through. `--clean`, `--verbose`, `-p` and `--no-prompt` stay on `sf`. No target-org flag. |
 | `org display` | `org` | `-o` and `--json` only. |
+| `org assign permset`, `org assign permsetlicense` | same | `-n` required; `-n` and `-b` take repeated or space-separated values. `--api-version` and deprecated flag aliases stay with `sf`. |
+| `agent activate`, `agent deactivate` | same | `-n` required. `activate` also needs `--version` or `--json`; without both, `sf` asks which version. |
+| `agent create` | same | `--name`, `--spec` and `--api-name` required. Without `--api-name`, `sf` asks for one, even with `--json`. |
+| `agent validate authoring-bundle`, `agent publish authoring-bundle` | same | `-n` required. `--source-type`, and `publish` with both `--verbose` and `--concise`, stay with `sf`. |
+| `agent test list`, `run`, `results`, `resume`, `create` | same | `run` needs `-n`, `results` needs `-i`, `resume` needs one of `-i` or `-r`, `create` needs `--api-name`, `--spec` and `--force-overwrite`. Without `--force-overwrite`, `sf` asks before it replaces a test, even with `--json`. |
+| `agent preview start`, `send`, `end`, `sessions` | same | One of `-n` or `--authoring-bundle` (a bundle `start` also needs an action mode); `send` needs `-u`; `end --all` needs `-p`; `end` with both `-n` and `--authoring-bundle` stays with `sf`. Interactive `agent preview` stays with `sf`. |
 
 Mapped commands except `org list` keep `-o <alias>`. The `--json` flag is dropped
 except for `org list`, which returns its compact public fields as JSON. Dropping it
@@ -158,8 +164,9 @@ after the mapped arguments, in their original relative order.
 ## sf-compatible JSON
 
 When stdout feeds a pipe or `>` / `>>` file redirect, the sf call must use
-`--json` and map to `query`, `describe`, `apex`, `org` or `org list`. The hook
-then uses `--sf-json`, which prints sf's envelope and raw result fields.
+`--json` and map to `query`, `describe`, `apex`, `org`, `org list`,
+`org assign permset`, `org assign permsetlicense` or one of the `agent` commands
+in the table. The hook then uses `--sf-json`, which prints sf's envelope and raw result fields.
 `org list --skip-connection-status` also suppresses checks in this mode.
 
 Deliberate differences from sf:
@@ -170,6 +177,8 @@ Deliberate differences from sf:
   sf's configured fetch cap.
 - Error envelopes omit sf's internal `stack` and `cause`. Salesforce query
   error data and Apex failure data are retained to match the supplied contracts.
+- A failed `agent` command and a missing required flag report the exit code and
+  error name `sf` gives them; see [Agentforce agents](agentforce.md#exit-codes-and---sf-json).
 
 `--sf-json` cannot be combined with `--json`, `--csv` or `--limit`.
 Ordinary query rewrites use the default 2,000-row cap; consumed JSON queries
@@ -181,8 +190,8 @@ The rewriter skips these, and the agent runs the original command:
 
 - Commands and flags outside the supported table, legacy `sfdx`, executable
   paths, and env prefixes other than `SF_TARGET_ORG=`.
-- A consumed-output call without `--json`, a command outside the five-command
-  compatibility list (including tests and deploys), or any query with `-r` or
+- A consumed-output call without `--json`, a command outside the
+  compatibility list above (including Apex tests and deploys), or any query with `-r` or
   `--result-format`.
 - Consumed output with `2>&1`, since stderr differs between sf and sfd.
 - Consumed org output when the shell command mentions `accessToken` or

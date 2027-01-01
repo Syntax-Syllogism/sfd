@@ -310,5 +310,11 @@ test("help renders registered command text from shared metadata", t => {
   assert.equal(commands, commandHelp());
   assert.match(commands, /agents install \[--agent <id>\] \[--yes\]/);
   const existingCommands = commands.split("\n").filter(line => !line.startsWith("  impact ") && !line.includes("What a save sets off") && !line.startsWith("  record ") && !line.startsWith("  op ") && !line.includes("Run a plugin operation or preview its plan") && !line.startsWith("  plugin list ") && !line.includes("List plugin operations, effects, worker state and problems") && !line.startsWith("  agents-snippet ") && !line.includes("Print agent instructions, or update") && !line.startsWith("  agents install ") && !line.includes("Install sfd agent instructions and skill") && !line.startsWith("  discover ") && !line.includes("Report missed sfd opportunities")).join("\n");
-  assert.equal(existingCommands, expectedCommands);
+  // Org assignment and agent commands came later too; drop each with its wrapped lines.
+  let later = false;
+  const original = existingCommands.split("\n").filter(line => {
+    if (!line.startsWith("    ")) later = /^  (org assign|agent) /.test(line);
+    return !later;
+  }).join("\n");
+  assert.equal(original, expectedCommands);
 });

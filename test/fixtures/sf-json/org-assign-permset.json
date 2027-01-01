@@ -1,0 +1,13 @@
+{
+  "status": 0,
+  "result": {
+    "successes": [
+      {
+        "name": "user1@example.com",
+        "value": "Capture_One"
+      }
+    ],
+    "failures": []
+  },
+  "warnings": []
+}

@@ -13,9 +13,19 @@ const contracts = {
       "prototype.getSfProjectJson"],
     Connection: ["create", "prototype.getApiVersion", "prototype.setApiVersion", "prototype.query",
       "prototype.queryMore", "prototype.request", "prototype.describe", "prototype.describeGlobal",
-      "prototype.identity", "prototype.sobject"]
+      "prototype.identity", "prototype.sobject", "prototype.singleRecordQuery"],
+    User: ["create", "prototype.assignPermissionSets"],
+    Lifecycle: ["getInstance", "prototype.on", "prototype.removeAllListeners"],
+    TTLConfig: ["create", "prototype.set", "prototype.unset", "prototype.has", "prototype.get",
+      "prototype.getLatestKey", "prototype.write"]
   },
-  "@salesforce/kit": { Duration: ["seconds", "minutes"] },
+  "@salesforce/kit": { Duration: ["seconds", "minutes", "days"] },
+  "@salesforce/agents": {
+    Agent: ["init", "create", "listRemote"],
+    AgentTest: ["list", "create"],
+    ScriptAgent: ["prototype.compile", "prototype.publish", "prototype.getHistoryDir", "prototype.setSessionId"],
+    ProductionAgent: ["prototype.activate", "prototype.deactivate", "prototype.getBotMetadata"]
+  },
   "@salesforce/source-deploy-retrieve": {
     ComponentSetBuilder: ["build"],
     ComponentSet: ["fromSource", "fromManifest", "prototype.has", "prototype.deploy", "prototype.retrieve"],
@@ -35,6 +45,13 @@ const contracts = {
   }
 };
 
+const functions = {
+  "@salesforce/core": ["generateApiName"],
+  "@salesforce/agents": ["createAgentTester", "convertTestResultsToFormat", "createPreviewSessionCache",
+    "getCachedPreviewSessionIds", "validatePreviewSession", "removePreviewSessionCache", "listCachedPreviewSessions"],
+  yaml: ["parse"]
+};
+
 test("installed Salesforce CLI exposes the daemon's library contract", { skip: process.env.SFD_SF_CONTRACT !== "1" }, t => {
   const root = findSfRoot();
   t.diagnostic(`@salesforce/cli ${sfInfo(root).version}`);
@@ -48,5 +65,8 @@ test("installed Salesforce CLI exposes the daemon's library contract", { skip: p
         assert.equal(typeof member, "function", `${module} ${name}.${method}`);
       }
     }
+  }
+  for (const [module, names] of Object.entries(functions)) {
+    for (const name of names) assert.equal(typeof load(module)[name], "function", `${module} ${name}`);
   }
 });

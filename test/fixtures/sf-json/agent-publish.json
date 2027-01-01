@@ -1,0 +1,14 @@
+{
+  "status": 0,
+  "result": {
+    "success": true,
+    "botDeveloperName": "Capture_Agent",
+    "summary": {
+      "retrieved": 4,
+      "deployed": 3
+    }
+  },
+  "warnings": [
+    "Capture_Agent.agent has no `model_config` block, so the agent will run on the org's default model. Agent Builder adds one to agents it creates, but the CLI and Metadata API don't. If the agent fails at runtime before calling the LLM, add a root `model_config:` block with `model: \"model://<a model enabled in your org>\"`, for example `model://sfdc_ai__DefaultOpenAIGPT41`, to the .agent file and publish again."
+  ]
+}

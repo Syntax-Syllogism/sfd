@@ -231,3 +231,78 @@ for (const shell of ["posix", "powershell"]) {
     }
   });
 }
+
+// [sf command, sfd command]; PowerShell quotes values the same way as POSIX here.
+const ASSIGN_AND_AGENT_REWRITES = [
+  ["sf org assign permset -n A B --on-behalf-of u1 -b u2 -o dev", "sfd org assign permset -n 'A' -n 'B' -b 'u1' -b 'u2' -o 'dev'"],
+  ["sf org assign permsetlicense --name=A --target-org dev --json", "sfd org assign permsetlicense -n 'A' -o 'dev'"],
+  ["sf agent activate -n Bot --version 3", "sfd agent activate --api-name 'Bot' --version '3'"],
+  // In --json mode sf does not prompt either.
+  ["sf agent activate -n Bot --json", "sfd agent activate --api-name 'Bot'"],
+  ["sf agent deactivate --api-name Bot -o dev", "sfd agent deactivate --api-name 'Bot' -o 'dev'"],
+  ["sf agent create --name A --api-name A1 --spec s.yaml --preview", "sfd agent create --name 'A' --api-name 'A1' --spec 's.yaml' --preview"],
+  ["sf agent validate authoring-bundle -n B", "sfd agent validate authoring-bundle --api-name 'B'"],
+  ["sf agent publish authoring-bundle -n B --skip-retrieve -v", "sfd agent publish authoring-bundle --api-name 'B' --skip-retrieve --verbose"],
+  ["sf agent test list -o dev", "sfd agent test list -o 'dev'"],
+  ["sf agent test run -n T -w 5 --result-format junit -d out", "sfd agent test run --api-name 'T' --wait '5' --result-format 'junit' --output-dir 'out'"],
+  ["sf agent test resume -r -w 3", "sfd agent test resume --use-most-recent --wait '3'"],
+  ["sf agent test create --api-name T --spec s.yaml --force-overwrite", "sfd agent test create --api-name 'T' --spec 's.yaml' --force-overwrite"],
+  ["sf agent test create --api-name T --spec s.yaml --preview --force-overwrite", "sfd agent test create --api-name 'T' --spec 's.yaml' --preview --force-overwrite"],
+  ["sf agent preview start --authoring-bundle B --simulate-actions --context-variables a=1 b=2", "sfd agent preview start --authoring-bundle 'B' --simulate-actions --context-variables 'a=1' --context-variables 'b=2'"],
+  ["sf agent preview send -n Bot -u 'say --json please' --session-id s", "sfd agent preview send --api-name 'Bot' --utterance 'say --json please' --session-id 's'"],
+  ["sf agent preview end --all -p", "sfd agent preview end --all --no-prompt"],
+  ["sf agent preview sessions", "sfd agent preview sessions"]
+];
+for (const [input, expected] of ASSIGN_AND_AGENT_REWRITES) for (const shell of ["posix", "powershell"]) test(`${shell} rewrite: ${input}`, () => {
+  assert.equal(rewrite(input, { shell }).command, expected);
+});
+
+for (const input of [
+  "sf org assign permset", "sf org assign permset --api-version 60.0 -n A", "sf org assign permset --permsetname A",
+  "sf org assign permset -n A stray --onbehalfof u", "sf force user permset assign -n A", "sf agent activate",
+  "sf agent create --name A", "sf agent test run", "sf agent test resume", "sf agent test resume -r -i 4KB1",
+  "sf agent test results", "sf agent preview start", "sf agent preview start -n A --authoring-bundle B",
+  "sf agent preview start --authoring-bundle B", "sf agent preview start -n A --use-live-actions --simulate-actions",
+  "sf agent preview start -n A --agent-json x", "sf agent preview send -n A", "sf agent preview end --all",
+  "sf agent preview end", "sf agent preview end --all -p --session-id s", "sf agent preview sessions -o dev",
+  "sf agent preview -n A", "sf agent publish authoring-bundle -n B --source-type x", "sf agent generate template",
+  "sf agent test run-eval", "sf agent test list | head",
+  // sf asks which version to activate here, so sfd must not pick one.
+  "sf agent activate -n Bot -o dev", "sf agent activate --api-name Bot",
+  "sf agent activate -n Bot --version abc", "sf agent activate -n Bot --version abc --json | jq .",
+  "sf agent activate -n Bot --version 0 --json | jq .",
+  // sf exits 0 for a text-mode cert ERROR report while sfd exits 1; leave plain calls with sf.
+  "sf agent test results -i 4KB1", "sf agent test results -i 4KB1 --verbose",
+  "sf agent test results -i 4KB1 && echo ok",
+  // sf's parser refuses bad enum values itself.
+  "sf agent test results -i 4KB1 --result-format bogus --json | jq .",
+  "sf agent test run -n T --test-runner bogus",
+  // sf asks for the API name here, --json or not.
+  "sf agent create --name A --spec s.yaml", "sf agent create --name A --spec s.yaml --json", "sf agent create --name A --spec s.yaml --preview",
+  // sf asks here before it replaces a test of the same name, --json or not.
+  "sf agent test create --api-name T --spec s.yaml", "sf agent test create --api-name T --spec s.yaml --json",
+  "sf agent test create --api-name T --spec s.yaml --preview", "sf agent test create --api-name T --spec s.yaml --json | jq .",
+  // sf's parser refuses these pairs, in its own envelope.
+  "sf agent publish authoring-bundle -n Bot --verbose --concise",
+  "sf agent publish authoring-bundle -n Bot --verbose --concise --json | jq .",
+  "sf agent publish authoring-bundle -n Bot --concise -v --json > o.json",
+  "sf agent preview end --all -p -n A --authoring-bundle B --json | jq ."
+]) for (const shell of ["posix", "powershell"]) test(`${shell} skip: ${input}`, () => assert.ok(rewrite(input, { shell }).skip, input));
+
+test("consumed agent and assignment JSON rewrites to --sf-json without touching values", () => {
+  const commands = new Set();
+  for (const [input, expected] of ASSIGN_AND_AGENT_REWRITES) {
+    const consumed = input.endsWith(" --json") ? input : `${input} --json`;
+    assert.equal(rewrite(`${consumed} | jq .`).command, `${expected} --sf-json | jq .`, input);
+    commands.add(expected.split(/ -| '/)[0]);
+  }
+  assert.equal(commands.size, 15);
+  assert.equal(rewrite("sf agent preview send -n A -u 'say --json please' --json > o.json").command,
+    "sfd agent preview send --api-name 'A' --utterance 'say --json please' --sf-json > o.json");
+  assert.equal(rewrite("sf org assign permset -n A --json | jq .status").command, "sfd org assign permset -n 'A' --sf-json | jq .status");
+  assert.equal(rewrite("sf agent activate -n Bot --json | jq .result").command, "sfd agent activate --api-name 'Bot' --sf-json | jq .result");
+  assert.equal(rewrite("sf agent test results -i 4KB1 --verbose --json | jq .").command,
+    "sfd agent test results --job-id '4KB1' --verbose --sf-json | jq .");
+  assert.ok(rewrite("sf agent activate -n Bot | tee activate.log").skip);
+  assert.ok(rewrite("sf agent test list > tests.txt").skip);
+});

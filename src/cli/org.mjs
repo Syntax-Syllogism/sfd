@@ -13,5 +13,6 @@ export default {
   agentTip: ": resolved org details",
   docs: [{ file: "org-list.md" }],
   agentGroup: "orgs",
+  noArgs: true,
   request: ({ org, values }) => ({ org: org(), raw: values["sf-json"] })
 };

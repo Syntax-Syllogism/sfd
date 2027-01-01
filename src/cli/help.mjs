@@ -27,12 +27,13 @@ export default {
     if ((values.all || values.guides) && positionals.length) throw new UsageError("sfd help --all and --guides do not accept a topic.");
     const { helpUsageError, renderCommandManual, renderGuide, renderHelpIndex } = await import("../help-topics.mjs");
     const { loadTable } = await import("../plugin/table-cache.mjs");
-    if (!positionals.length) { print(renderHelpIndex({ guidesOnly: values.guides, table: loadTable() })); return 0; }
+    const table = loadTable();
+    if (!positionals.length) { print(renderHelpIndex({ guidesOnly: values.guides, table })); return 0; }
     const topic = positionals.join(" ");
-    const manual = renderCommandManual(topic, loadTable());
+    const manual = renderCommandManual(topic, table);
     if (manual !== undefined) { print(manual); return 0; }
     const guide = renderGuide(topic);
     if (guide !== undefined) { print(guide); return 0; }
-    throw new UsageError(helpUsageError(topic));
+    throw new UsageError(helpUsageError(topic, table));
   }
 };

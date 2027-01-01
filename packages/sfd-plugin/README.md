@@ -8,6 +8,11 @@ hermetic test kit. It has no build step or runtime dependencies. Zod 4 and
 `@salesforce/core` are optional type-only peers resolved by the adopting plugin.
 Node 22 or newer is required.
 
+`cli.schema.json` and `validateCliTable` accept optional help metadata on
+commands (`description`, `notes`, `examples`) and flags (`description`,
+`choices`, `default`). Existing `cli.json` files without those fields remain
+valid.
+
 ```js
 import { validateManifest, validateOperationModule, effectsExceeding } from "@syntax-syllogism/sfd-plugin/validate";
 import { stubContext, stubOrg, runOperation, assertConformance } from "@syntax-syllogism/sfd-plugin/testkit";

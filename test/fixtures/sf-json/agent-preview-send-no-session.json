@@ -1,0 +1,10 @@
+{
+  "name": "PreviewSessionNotFound",
+  "message": "No agent preview session found. Run \"sf agent preview start\" to start a new agent preview session.",
+  "exitCode": 2,
+  "context": "AgentPreviewSend",
+  "warnings": [],
+  "code": "PreviewSessionNotFound",
+  "status": 2,
+  "commandName": "AgentPreviewSend"
+}

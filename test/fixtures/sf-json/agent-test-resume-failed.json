@@ -1,0 +1,13 @@
+{
+  "name": "TestPollFailed",
+  "message": "Failed to poll test results: Invalid AiEvaluation identifier",
+  "exitCode": 4,
+  "actions": [
+    "Invalid AiEvaluation identifier"
+  ],
+  "context": "AgentTestResume",
+  "warnings": [],
+  "code": "TestPollFailed",
+  "status": 4,
+  "commandName": "AgentTestResume"
+}

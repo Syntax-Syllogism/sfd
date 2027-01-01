@@ -49,10 +49,12 @@ The limit errors are `REQUEST_LIMIT_EXCEEDED`, `ConcurrentPerOrgLongTxn` and
 - Backed-off calls: `query`, `describe`, `org`, `listMetadataTypes`,
   `listMetadata`, `tracking`, `logs`, `logGet`, `record` (limit errors that
   escape its optional reads), and `rest` when the method is a
-  read, plus Dev Hub `ScratchOrgInfo` queries in `org list`.
+  read, plus Dev Hub `ScratchOrgInfo` queries in `org list`, and
+  `agent validate authoring-bundle` and `agent test list`/`results`/`resume`.
 - `impact` backs off each API call in `impactSource`. The overall impact
   collection runs once per session attempt.
-- Not backed off: `apex`, `deploy`, `retrieve`, `rest` writes, and `test`
+- Not backed off: `apex`, `deploy`, `retrieve`, `rest` writes, permission set
+  assignment, the writing `agent` commands, and `test`
   (`backoff: false`, since Apex test execution polls on its own). The non-scratch
   `org list --status` refresh checks do not back off; a limit error there becomes
   the org's status, which is the error name.

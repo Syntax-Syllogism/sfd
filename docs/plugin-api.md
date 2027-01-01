@@ -176,6 +176,9 @@ unmapped flags are review items, not automatically enforced constraints.
 | `operation: string` | Operation ID. |
 | `name: string[]` | sfd command words, e.g. `["warden", "access"]`. |
 | `summary: string` | Short description. |
+| `description?: string` | Optional single-line extended description shown in command manuals. |
+| `notes?: string[]` | Optional single-line cross-flag rules or caveats shown in command manuals. |
+| `examples?: { command: string; description?: string }[]` | Optional runnable examples checked by `sfd plugin check`. |
 | `agentTip?: string` | Agent guidance. |
 | `docs?: string` | Documentation reference. |
 | `sf?: string[]` | Matching sf command words for rewriting. |
@@ -183,10 +186,27 @@ unmapped flags are review items, not automatically enforced constraints.
 | `formatter?` | `table`, `csv`, `summary`, `json`, or `{ module: string }`. |
 | `parityIgnore?: string[]` | Optional field names or dotted paths ignored by `sfd plugin parity`. |
 
-`CliFlag` fields: `name: string` (long sf flag name), optional `char: string`,
-`type: "string" | "boolean" | "integer" | "file" | "directory"`, optional
-`multiple: boolean`, optional `option: string` (schema key), and optional
-`required: boolean`. Omit `option` for host-handled target-org and api-version.
+`CliFlag` fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name: string` | Long sf flag name. |
+| `char?: string` | Single-letter alias (`o` and `h` are reserved). |
+| `type` | `"string"`, `"boolean"`, `"integer"`, `"file"` or `"directory"`. |
+| `multiple?: boolean` | Whether the flag may be repeated. |
+| `option?: string` | Key in `optionsSchema` (omit for host-handled `target-org` and `api-version`). |
+| `required?: boolean` | Whether the flag is required. |
+| `description?: string` | Optional single-line help description. |
+| `choices?: string[]` | Optional non-empty unique allowed values for non-boolean flags (canonical safe integer strings for `integer` flags). |
+| `default?: string \| boolean \| number` | Optional default value matching `type` (and in `choices` when set); displayed in command manuals. |
+
+All help metadata fields (`description`, `notes`, `examples`, flag `description`,
+`choices`, `default`) are optional, so existing `cli.json` files stay valid.
+`validateCliTable` rejects blank or multiline strings, empty or duplicate
+`choices`, `choices` on boolean flags, non-canonical or non-safe integer
+`choices`, defaults of the wrong type or outside `choices`, and malformed
+`notes` or `examples`. Unknown keys remain accepted so older hosts can load
+newer tables.
 
 Formatter names select client output: `csv` uses sfd CSV escaping; `table`
 aligns object rows (an array or `data.items`); `summary` uses `data.summary`

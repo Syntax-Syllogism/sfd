@@ -11,9 +11,12 @@ const names = predicate => ops.filter(predicate).map(op => op.name).sort();
 // Copied from the v0.7.1 effects table in docs/safety.md, with "metadata lists"
 // spelled out and the daemon's own commands (ping, status, reload, org list) added.
 const SAFETY_TABLE = {
-  read: ["query", "describe", "record", "impact", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload", "jobStatus", "jobWait", "jobList"],
+  read: ["query", "describe", "record", "impact", "listMetadataTypes", "listMetadata", "logs", "logGet", "org", "orgList", "tracking", "test", "ping", "status", "reload", "jobStatus", "jobWait", "jobList",
+    "agentValidateBundle", "agentTestList", "agentTestResults", "agentTestResume", "agentPreviewSessions"],
   "local-write": ["retrieve"],
-  "org-write": ["deploy", "apex", "jobCancel"]
+  "org-write": ["deploy", "apex", "jobCancel", "orgAssignPermset", "orgAssignPermsetLicense",
+    "agentActivate", "agentDeactivate", "agentCreate", "agentPublishBundle", "agentTestRun", "agentTestCreate",
+    "agentPreviewStart", "agentPreviewSend", "agentPreviewEnd"]
 };
 const REST_METHODS = { GET: "read", HEAD: "read", POST: "org-write", PATCH: "org-write", PUT: "org-write", DELETE: "destructive" };
 
@@ -48,8 +51,9 @@ test("builtinEffects matches the docs/safety.md effects table", () => {
   assert.deepEqual(names(() => true), [...Object.values(SAFETY_TABLE).flat(), "rest"].sort());
 });
 
-test("exactly deploy, retrieve and tracking use the project queue", () => {
-  assert.deepEqual(names(op => op.project), ["deploy", "retrieve", "tracking"]);
+test("source operations and the agent operations that use local files take the project queue", () => {
+  assert.deepEqual(names(op => op.project), ["agentCreate", "agentPreviewEnd", "agentPreviewSend", "agentPreviewStart",
+    "agentPublishBundle", "agentTestCreate", "agentValidateBundle", "deploy", "retrieve", "tracking"]);
 });
 
 test("exactly the reads may retry after a session expiry", () => {
@@ -61,12 +65,14 @@ test("exactly the reads may retry after a session expiry", () => {
     assert.equal(retryOf(byName.rest, { method }), effect === "read" ? "safe" : "never", `rest ${method}`);
   }
   assert.equal(retryOf(byName.rest, { body: {} }), "never");
-  assert.deepEqual(names(op => retryOf(op) === "never"), ["apex", "deploy", "jobCancel", "retrieve"]);
+  assert.deepEqual(names(op => retryOf(op) === "never"), ["agentActivate", "agentCreate", "agentDeactivate", "agentPreviewEnd", "agentPreviewSend",
+    "agentPreviewStart", "agentPublishBundle", "agentTestCreate", "agentTestRun", "apex", "deploy", "jobCancel",
+    "orgAssignPermset", "orgAssignPermsetLicense", "retrieve"]);
 });
 
-test("only the daemon's own commands and org list skip the generic policy gate", () => {
-  assert.deepEqual(names(op => !op.policy), ["jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
-  assert.deepEqual(names(op => op.needsOrg === false), ["jobCancel", "jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
+test("only the daemon's own commands, org list and preview sessions skip the generic policy gate", () => {
+  assert.deepEqual(names(op => !op.policy), ["agentPreviewSessions", "jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
+  assert.deepEqual(names(op => op.needsOrg === false), ["agentPreviewSessions", "jobCancel", "jobList", "jobStatus", "jobWait", "orgList", "ping", "reload", "status"]);
 });
 
 test("only job cancel narrows the policy gate to another org", () => {

@@ -14,7 +14,7 @@ security fixes.
 
 Please **do not** open a public GitHub issue for security vulnerabilities.
 
-Email a description to **<j.p.richter@gmail.com>** with:
+Email a description to **<contact@syntax-syllogism.com>** with:
 
 - a clear description of the issue,
 - reproduction steps or a proof of concept,

@@ -15,8 +15,23 @@ const commonOptions = {
 export const COMMON_FLAGS = Object.keys(commonOptions);
 
 // A shared parser preserves the distinction between an unknown flag and a known
-// flag that the selected command does not accept.
-export const SHARED_OPTIONS = Object.assign({}, commonOptions, ...cliCommands.map(command => command.options));
+// flag that the selected command does not accept. Common flags win here, so
+// `--version` stays a switch unless the selected command redefines it.
+export const SHARED_OPTIONS = Object.assign({}, ...cliCommands.map(command => command.options), commonOptions);
+
+/**
+ * The shared options with the selected command's definitions on top. A short
+ * flag means what that command says it means (`-n` is not everywhere the same).
+ * @param {import("./cli/types.js").CliCommand | undefined} command
+ * @returns {import("node:util").ParseArgsOptionsConfig}
+ */
+export function parserOptions(command) {
+  const own = command?.options ?? {};
+  const claimed = new Set(Object.values(own).map(option => option.short).filter(Boolean));
+  const shared = Object.entries(SHARED_OPTIONS).map(([name, { short, ...option }]) =>
+    [name, short && !claimed.has(short) ? { ...option, short } : option]);
+  return { ...Object.fromEntries(shared), ...own };
+}
 export const COMMANDS = cliCommands.filter(command => !command.hidden).map(({
   name, args, summary, agentTip, docs, agentGroup, targetOrg, json, options
 }) => ({

@@ -5,6 +5,12 @@ const isObject = value => value !== null && typeof value === "object" && !Array.
 /** @param {any} value */
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 /** @param {any} value */
+const singleLine = value => nonempty(value) && !/[\r\n\u2028\u2029]/.test(value);
+/** @param {string} value */
+const canonicalInteger = value => /^-?(0|[1-9][0-9]*)$/.test(value)
+  && Number.isSafeInteger(Number(value))
+  && String(Number(value)) === value;
+/** @param {any} value */
 const relativePath = value => typeof value === "string" && value.startsWith("./") &&
   value.length > 2 && !value.includes("\\") && !value.includes("\0") && !value.split("/").includes("..");
 
@@ -103,7 +109,21 @@ export function validateCliTable(table, operations) {
     if (names.has(name)) report("duplicate command name");
     names.add(name);
     for (const field of ["summary", "agentTip", "docs"]) {
-      if ((field === "summary" || field in command) && (!nonempty(command[field]) || /[\r\n\u2028\u2029]/.test(command[field]))) report(`${field} must be a non-empty single line`);
+      if ((field === "summary" || field in command) && !singleLine(command[field])) report(`${field} must be a non-empty single line`);
+    }
+    if (command.description !== undefined && !singleLine(command.description)) report("description must be a non-empty single line");
+    if (command.notes !== undefined && (!Array.isArray(command.notes) || !command.notes.every(singleLine))) {
+      report("notes must be an array of non-empty single-line strings");
+    }
+    if (command.examples !== undefined) {
+      if (!Array.isArray(command.examples)) report("examples must be an array");
+      else {
+        for (const [index, example] of command.examples.entries()) {
+          if (!isObject(example)) { report(`examples[${index}] must be an object`); continue; }
+          if (!singleLine(example.command)) report(`examples[${index}].command must be a non-empty single line`);
+          if (example.description !== undefined && !singleLine(example.description)) report(`examples[${index}].description must be a non-empty single line`);
+        }
+      }
     }
     const descriptor = descriptors?.find(d => d.id === command.operation);
     if (descriptors && !descriptor) report("operation does not exist");
@@ -133,6 +153,24 @@ export function validateCliTable(table, operations) {
       if (["json", "plan", "help", "quiet"].includes(flag.name) && (flag.type !== "boolean" || flag.option !== undefined || flag.multiple)) report("host boolean flag cannot map an option or repeat");
       if (flag.name === "async" && (flag.type !== "boolean" || flag.option !== undefined || flag.multiple)) problems.push(`warning: ${command.operation}: --async collides with host background job flag; plugin flag takes precedence and host --async is unavailable for this command`);
       if (["target-org", "api-version"].includes(flag.name) && (flag.type !== "string" || flag.multiple)) report("host value flag must be a single string");
+      if (flag.description !== undefined && !singleLine(flag.description)) report(`${flag.name}: description must be a non-empty single line`);
+      let validChoices = false;
+      if (flag.choices !== undefined) {
+        if (flag.type === "boolean") report(`${flag.name}: choices cannot be used on boolean flags`);
+        else if (!Array.isArray(flag.choices) || flag.choices.length === 0 || !flag.choices.every(singleLine)) report(`${flag.name}: choices must be a non-empty array of non-empty single-line strings`);
+        else if (flag.type === "integer" && !flag.choices.every(canonicalInteger)) report(`${flag.name}: choices for integer flags must be canonical safe integer strings`);
+        else if (new Set(flag.choices).size !== flag.choices.length) report(`${flag.name}: choices contains duplicates`);
+        else validChoices = true;
+      }
+      if (flag.default !== undefined) {
+        const typeOk = flag.type === "boolean"
+          ? typeof flag.default === "boolean"
+          : flag.type === "integer"
+            ? typeof flag.default === "number" && Number.isSafeInteger(flag.default)
+            : typeof flag.default === "string";
+        if (!typeOk) report(`${flag.name}: default must match flag type ${flag.type}`);
+        else if (validChoices && !flag.choices.includes(String(flag.default))) report(`${flag.name}: default must be one of choices`);
+      }
     }
   }
   return problems;

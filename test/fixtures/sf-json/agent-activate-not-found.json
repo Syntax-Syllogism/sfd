@@ -1,0 +1,10 @@
+{
+  "name": "AgentNotFound",
+  "message": "Agent 'Nope_Agent' not found in the org. Check that the API name is correct and that the agent exists.",
+  "exitCode": 2,
+  "context": "AgentActivate",
+  "warnings": [],
+  "code": "AgentNotFound",
+  "status": 2,
+  "commandName": "AgentActivate"
+}

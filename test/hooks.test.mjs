@@ -368,3 +368,30 @@ test("check reports rewrite or skip and never starts daemon", t => {
   assert.match(disabled.stdout, /SFD_HOOK_DISABLE/);
   for (const file of ["sfd.sock", "sfd.pid"]) assert.equal(existsSync(join(dir, "runtime", file)), false);
 });
+
+test("org assignment and agent rewrites that write ask on production and unknown orgs", t => {
+  const dir = temporary(t);
+  const env = { SFD_RUNTIME_DIR: dir, SFD_POLICY: join(dir, "policy.json") };
+  writeFileSync(join(dir, "org-types.json"), JSON.stringify({ prod: "production" }));
+  const writes = [
+    "sf org assign permset -n A", "sf org assign permsetlicense -n A", "sf agent activate -n Bot --version 1", "sf agent deactivate -n Bot",
+    "sf agent create --name A --api-name A1 --spec s.yaml", "sf agent publish authoring-bundle -n B", "sf agent test run -n T",
+    "sf agent test create --api-name T --spec s.yaml --force-overwrite", "sf agent preview start -n Bot",
+    "sf agent preview send -n Bot -u hi", "sf agent preview end -n Bot"
+  ];
+  const reads = ["sf agent validate authoring-bundle -n B", "sf agent test list", "sf agent test resume -r"];
+  for (const agent of ["claude", "codex"]) {
+    const check = command => JSON.parse(handle(agent, JSON.stringify({ tool_name: "Bash", tool_input: { command } }), { ...env, SFD_HOOK_SHELL: "posix" }, "linux")).hookSpecificOutput;
+    for (const command of writes) for (const org of ["prod", "never-seen"]) {
+      const output = check(`${command} -o ${org}`);
+      assert.match(output.updatedInput.command, /^sfd (org assign|agent) /, command);
+      assert.equal(output.permissionDecision, "ask", `${agent} ${command} -o ${org}`);
+      assert.match(output.permissionDecisionReason, /org-write/);
+    }
+    for (const command of reads) assert.equal(check(`${command} -o prod`).permissionDecision, agent === "codex" ? "allow" : undefined, command);
+    // Text-mode agent test results stays with sf so its exit status is unchanged, including in a conditional.
+    for (const command of ["sf agent test results -i 4KB1 -o prod", "sf agent test results -i 4KB1 -o prod && echo ok"]) {
+      assert.equal(handle(agent, JSON.stringify({ tool_name: "Bash", tool_input: { command } }), { ...env, SFD_HOOK_SHELL: "posix" }, "linux"), "", command);
+    }
+  }
+});

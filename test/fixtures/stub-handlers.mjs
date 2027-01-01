@@ -4,6 +4,7 @@ import { checkPolicy, loadPolicy } from "../../src/policy.mjs";
 import { paths } from "../../src/paths.mjs";
 import { serial, metadataSuggestion } from "../../src/handlers.mjs";
 import { createJobStore } from "../../src/jobs.mjs";
+import { results as agentTestResults } from "../../src/ops/agent-test.mjs";
 import { UsageError } from "../../src/usage-error.mjs";
 export function createHandlers(root, { supervisor, jobs = createJobStore() } = {}) {
   const pluginRaw = supervisor ? createPluginHandler({ supervisor, projectQueue: serial(), suggest: metadataSuggestion,
@@ -27,7 +28,15 @@ export function createHandlers(root, { supervisor, jobs = createJobStore() } = {
       logs: [{ id: "07L000000000001", operation: "test", status: "Failed", body: "x|USER_DEBUG|[1]|DEBUG|hello" }] };
     throw Object.assign(new Error("org unreachable"), { name: "ConnectionError" });
   };
+  const reports = { json: '{"status":"COMPLETED"}', junit: '<?xml version="1.0"?>\n<testsuites></testsuites>', tap: "TAP version 14\n1..0", human: "0 test cases" };
+  const completedTest = async ({ resultFormat = "human" }) => ({ data: { status: "COMPLETED", runId: "4KB1" }, formatted: reports[resultFormat], exitCode: 0 });
+  // The real operation, over a Testing Center run with a case that errored.
+  const erroredRun = { status: "COMPLETED", subjectName: "Bot", testCases: [{ testNumber: 1, status: "ERROR", testResults: [] }] };
+  const agents = () => ({ createAgentTester: async () => ({ runner: { results: async () => erroredRun } }) });
   return {
+    agentTestResults: args => agentTestResults.run({ agents }, args),
+    agentTestRun: completedTest,
+    agentTestResume: completedTest,
     ...(pluginRaw ? { plugin: async (args, transport) => {
       if (args.async) {
         if (args.mode === "plan") throw new UsageError("--async cannot be combined with --plan.");
@@ -52,6 +61,10 @@ export function createHandlers(root, { supervisor, jobs = createJobStore() } = {
     },
     jobList: async () => ({ jobs: jobs.list() }),
     org: async ({ org }) => ({ alias: org }),
+    orgAssignPermset: async ({ names }) => ({ successes: [{ name: "user", value: names[0] }],
+      failures: names.slice(1).map(name => ({ name: "user", message: `no ${name}` })) }),
+    agentPreviewEnd: async () => ({ data: { ended: [{ sessionId: "a", tracesPath: "/traces/a" }] },
+      error: { name: "PreviewEndPartialFailure", message: "Failed to end 1 session(s)" }, exitCode: 68 }),
     orgList: async args => {
       if ("org" in args) throw new Error("Unexpected target org");
       return { orgs: [{ alias: args.all ? "all" : "dev", username: "user", type: "Org", isDefault: true,

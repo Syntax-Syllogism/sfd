@@ -1,0 +1,10 @@
+{
+  "status": 0,
+  "result": {
+    "success": true,
+    "version": 3
+  },
+  "warnings": [
+    "No version specified, automatically selected latest available version: 3"
+  ]
+}

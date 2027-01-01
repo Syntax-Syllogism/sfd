@@ -5,11 +5,12 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { checkPlugin, formatCheckReport, scanForbiddenPatterns } from "../src/plugin/check.mjs";
+import { checkPlugin, formatCheckReport, scanForbiddenPatterns, validateJsonSchema } from "../src/plugin/check.mjs";
 import { validateCliTable } from "../packages/sfd-plugin/validate.mjs";
 
 const BIN = fileURLToPath(new URL("../bin/sfd.mjs", import.meta.url));
 const HOST_CONTRACT = readFileSync(fileURLToPath(new URL("../packages/sfd-plugin/index.d.ts", import.meta.url)), "utf8");
+const CLI_SCHEMA = JSON.parse(readFileSync(fileURLToPath(new URL("../packages/sfd-plugin/cli.schema.json", import.meta.url)), "utf8"));
 
 function makeCleanPlugin(t) {
   const root = mkdtempSync(join(tmpdir(), "sfd-check-"));
@@ -135,6 +136,91 @@ test("cli.json schema check rejects unexpected properties and bad parityIgnore",
   assert.ok(report.findings.some(f => f.rule === "cli-schema" && /unexpected property "unexpected"/.test(f.message)));
   assert.ok(report.findings.some(f => f.rule === "cli-schema" && /parityIgnore/.test(f.message)));
   assert.ok(validateCliTable(cli).some(p => /parityIgnore/.test(p)));
+});
+
+test("cli.schema.json and validateCliTable agree on help metadata constraints", async t => {
+  const base = {
+    apiVersion: 0,
+    commands: [
+      {
+        operation: "sample.say",
+        name: ["sample", "say"],
+        sf: ["sample", "say"],
+        summary: "Echo text",
+        flags: [{ name: "text", char: "t", type: "string", option: "text" }]
+      }
+    ]
+  };
+
+  // Valid rich metadata passes both validators.
+  const valid = structuredClone(base);
+  valid.commands[0].description = "Detailed description.";
+  valid.commands[0].notes = ["Pass only one selector."];
+  valid.commands[0].examples = [{ command: "sfd sample say --text hi", description: "Say hi" }];
+  valid.commands[0].flags.push(
+    { name: "mode", type: "string", description: "Mode", choices: ["fast", "slow"], default: "fast" },
+    { name: "count", type: "integer", description: "Count", choices: ["0", "1", "-2", "9007199254740991", "-9007199254740991"], default: 0 },
+    { name: "loud", type: "boolean", description: "Loud", default: false },
+    { name: "input", type: "file", default: "./in.txt" },
+    { name: "out", type: "directory", default: "./out" }
+  );
+  assert.deepEqual(validateJsonSchema(valid, CLI_SCHEMA), []);
+  assert.deepEqual(validateCliTable(valid), []);
+
+  /** @type {[string, (tbl: any) => void][]} */
+  const invalidCases = [
+    ["multiline command description", tbl => { tbl.commands[0].description = "line1\nline2"; }],
+    ["blank command description", tbl => { tbl.commands[0].description = "   "; }],
+    ["line-separator command description", tbl => { tbl.commands[0].description = "a\u2028b"; }],
+    ["multiline note", tbl => { tbl.commands[0].notes = ["line1\r\nline2"]; }],
+    ["blank note", tbl => { tbl.commands[0].notes = ["\t "]; }],
+    ["multiline example command", tbl => { tbl.commands[0].examples = [{ command: "sfd sample say\n--text hi" }]; }],
+    ["blank example description", tbl => { tbl.commands[0].examples = [{ command: "sfd sample say", description: "   " }]; }],
+    ["multiline example description", tbl => { tbl.commands[0].examples = [{ command: "sfd sample say", description: "a\u2029b" }]; }],
+    ["multiline flag description", tbl => { tbl.commands[0].flags[0].description = "line1\nline2"; }],
+    ["blank flag description", tbl => { tbl.commands[0].flags[0].description = "   "; }],
+    ["multiline choice", tbl => { tbl.commands[0].flags[0].choices = ["a\nb"]; }],
+    ["blank choice", tbl => { tbl.commands[0].flags[0].choices = ["  "]; }],
+    ["duplicate choices", tbl => { tbl.commands[0].flags[0].choices = ["a", "a"]; }],
+    ["choices on boolean flag", tbl => { tbl.commands[0].flags.push({ name: "loud", type: "boolean", choices: ["true"] }); }],
+    ["non-canonical integer choice 01", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", choices: ["01"] }); }],
+    ["non-canonical integer choice -0", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", choices: ["-0"] }); }],
+    ["non-canonical integer choice 1.0", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", choices: ["1.0"] }); }],
+    ["unsafe integer choice", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", choices: ["9007199254740992"] }); }],
+    ["fractional integer default", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", default: 1.5 }); }],
+    ["unsafe positive integer default", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", default: 9007199254740992 }); }],
+    ["unsafe negative integer default", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", default: -9007199254740992 }); }],
+    ["string default on integer flag", tbl => { tbl.commands[0].flags.push({ name: "n", type: "integer", default: "1" }); }],
+    ["string default on boolean flag", tbl => { tbl.commands[0].flags.push({ name: "loud", type: "boolean", default: "false" }); }],
+    ["number default on string flag", tbl => { tbl.commands[0].flags[0].default = 42; }],
+    ["boolean default on file flag", tbl => { tbl.commands[0].flags.push({ name: "in", type: "file", default: true }); }],
+    ["number default on directory flag", tbl => { tbl.commands[0].flags.push({ name: "dir", type: "directory", default: 1 }); }]
+  ];
+
+  for (const [label, mutate] of invalidCases) {
+    const copy = structuredClone(base);
+    mutate(copy);
+    const schemaErrors = validateJsonSchema(copy, CLI_SCHEMA);
+    const runtimeErrors = validateCliTable(copy);
+    assert.ok(schemaErrors.length > 0, `expected schema error for ${label}`);
+    assert.ok(runtimeErrors.length > 0, `expected validateCliTable error for ${label}`);
+  }
+
+  // Verify checkPlugin reports cli-schema violations directly for the headline cases.
+  const root = makeCleanPlugin(t);
+  const bad = structuredClone(base);
+  bad.commands[0].description = "line1\nline2";
+  bad.commands[0].flags.push(
+    { name: "loud", type: "boolean", choices: ["true"] },
+    { name: "n", type: "integer", default: 1.5 }
+  );
+  writeFileSync(join(root, "cli.json"), JSON.stringify(bad));
+  const report = await checkPlugin(root);
+  assert.equal(report.ok, false);
+  const schemaMsgs = report.findings.filter(f => f.rule === "cli-schema").map(f => f.message);
+  assert.ok(schemaMsgs.some(m => /\.description: must match pattern/.test(m)), JSON.stringify(schemaMsgs));
+  assert.ok(schemaMsgs.some(m => /property "choices" is not allowed here/.test(m)), JSON.stringify(schemaMsgs));
+  assert.ok(schemaMsgs.some(m => /\.default: expected integer/.test(m)), JSON.stringify(schemaMsgs));
 });
 
 test("oclif manifest checks reject missing cliId and missing mapped flags", async t => {
@@ -452,4 +538,63 @@ test("CLI plugin check reports malformed package.json roots as JSON manifest err
     assert.equal(report.ok, false);
     assert.ok(report.findings.some(f => f.rule === "manifest" && f.file === "package.json" && /package\.json must be a JSON object/.test(f.message)), `${raw}: ${run.stdout}`);
   }
+});
+
+test("cli-table check validates declared examples against command flags and choices", async t => {
+  const writeExampleTable = (root, examples, extraFlags = []) => {
+    const cli = JSON.parse(readFileSync(join(root, "cli.json"), "utf8"));
+    cli.commands[0].flags = [
+      { name: "text", char: "t", type: "string", option: "text", required: true },
+      ...extraFlags
+    ];
+    cli.commands[0].examples = examples;
+    writeFileSync(join(root, "cli.json"), JSON.stringify(cli, null, 2));
+    if (extraFlags.length) {
+      const oclif = JSON.parse(readFileSync(join(root, "oclif.manifest.json"), "utf8"));
+      for (const flag of extraFlags) oclif.commands["sample:say"].flags[flag.name] = { type: "option" };
+      writeFileSync(join(root, "oclif.manifest.json"), JSON.stringify(oclif, null, 2));
+    }
+  };
+
+  const good = makeCleanPlugin(t);
+  writeExampleTable(
+    good,
+    [
+      { command: "sfd sample say --text 'Username:alice@example.com' --mode fast", description: "Fast mode" },
+      { command: "sfd sample say --text hi --mode fast --help", description: "Valid help invocation" }
+    ],
+    [{ name: "mode", type: "string", choices: ["fast", "slow"] }]
+  );
+  const okReport = await checkPlugin(good);
+  assert.equal(okReport.ok, true, formatCheckReport(okReport));
+
+  const badCases = [
+    ["unknown flag", [{ command: "sfd sample say --text hi --bogus" }], [], /Unknown option '--bogus'/],
+    ["bad choice", [{ command: "sfd sample say --text hi --mode warp" }], [{ name: "mode", type: "string", choices: ["fast", "slow"] }], /Invalid value 'warp'/],
+    ["missing required", [{ command: "sfd sample say" }], [], /Missing required --text/],
+    ["help with positional", [{ command: "sfd sample say --help extra" }], [], /positional arguments/],
+    ["help bypassing required", [{ command: "sfd sample say --help" }], [], /Missing required --text/],
+    ["help bypassing choice", [{ command: "sfd sample say --text hi --mode warp --help" }], [{ name: "mode", type: "string", choices: ["fast", "slow"] }], /Invalid value 'warp'/],
+    ["async with plan", [{ command: "sfd sample say --text hi --async --plan" }], [], /--async cannot be combined with --plan/],
+    ["async with plan and help", [{ command: "sfd sample say --text hi --async --plan --help" }], [], /--async cannot be combined with --plan/],
+    ["wrong command", [{ command: "sfd other say --text hi" }], [], /must start with "sfd sample say"/],
+    ["unclosed quote", [{ command: "sfd sample say --text 'hi" }], [], /unclosed quote/]
+  ];
+  for (const [label, examples, extraFlags, pattern] of badCases) {
+    const root = makeCleanPlugin(t);
+    writeExampleTable(root, examples, extraFlags);
+    const report = await checkPlugin(root);
+    assert.equal(report.ok, false, label);
+    assert.ok(report.findings.some(f => f.rule === "cli-table" && pattern.test(f.message)), `${label}: ${formatCheckReport(report)}`);
+  }
+
+  // Plugin-owned --async preserves its own semantics and remains allowed with --plan.
+  const pluginAsync = makeCleanPlugin(t);
+  writeExampleTable(
+    pluginAsync,
+    [{ command: "sfd sample say --text hi --async custom --plan", description: "Plugin-owned async flag" }],
+    [{ name: "async", type: "string" }]
+  );
+  const pluginAsyncReport = await checkPlugin(pluginAsync);
+  assert.equal(pluginAsyncReport.ok, true, formatCheckReport(pluginAsyncReport));
 });

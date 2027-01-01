@@ -36,6 +36,9 @@ non-hidden adapters into `COMMANDS`, which carries these fields:
 Adapter-only fields that help does not show directly:
 
 - `confirm: true` adds the `--confirm <hash>` line to the per-command help.
+- `noArgs: true` rejects any word after the command's own words, so `sfd org
+  assign permset extra` is a usage error. The `agent` commands and the `org assign`
+  commands set it.
 - `hidden: true` keeps the command out of `COMMANDS`, the help and the snippet.
   `plugin init`, `plugin check` and `plugin parity` are hidden.
 - `helpOptions` adds extra lines under `Common options:` in the per-command help.
@@ -54,8 +57,11 @@ inserted under `Commands:`.
   one row for the lifecycle group. The row's name (`start | stop | status | reload`)
   is built from the lifecycle entries. Its summary is hard-coded in `commandHelp()`.
 - The `help` entry is a regular row. Its syntax is `help [-a | -g] [<command|guide>]`.
-- Below the list, the top-level help ends with `Run 'sfd help <command|guide>' for
-  full documentation.` and then the exit codes (including 4 for approval required or policy denied).
+- Below the list, the top-level help lists any installed plugin prefixes under
+  `Plugins:` (pointing to `sfd <prefix> --help`, without starting the daemon or
+  any worker), then ends with `Run 'sfd help <command|guide>' for full
+  documentation.` and the exit codes (including 4 for approval required or
+  policy denied).
   The common-options block and the exit-code footer are literal text in `USAGE`.
 - Syntax is padded to 22 columns. Longer syntax moves the description to the
   next line, indented to the description column.

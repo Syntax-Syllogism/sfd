@@ -5,7 +5,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateCliTable, validateManifest } from "../../packages/sfd-plugin/validate.mjs";
-import { containedPath } from "./cli-table.mjs";
+import { checkCliExamples, containedPath } from "./cli-table.mjs";
 
 const SCHEMA_PATH = fileURLToPath(new URL("../../packages/sfd-plugin/cli.schema.json", import.meta.url));
 const CONTRACT_PATH = fileURLToPath(new URL("../../packages/sfd-plugin/index.d.ts", import.meta.url));
@@ -47,6 +47,14 @@ function readJsonFile(path) {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
+/** @param {any} item @returns {string} */
+function canonicalJsonKey(item) {
+  if (item === null || typeof item !== "object") return `${typeof item}:${String(item)}`;
+  if (Array.isArray(item)) return `[${item.map(canonicalJsonKey).join(",")}]`;
+  const keys = Object.keys(item).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJsonKey(item[k])}`).join(",")}}`;
+}
+
 /**
  * Validate a value against the Draft 2020-12 subset used by cli.schema.json.
  * @param {any} value
@@ -83,9 +91,28 @@ export function validateJsonSchema(value, schema, pointer = "$") {
       errors.push(`${pointer}: must match pattern ${schema.pattern}`);
     }
   }
+  if (typeof value === "number") {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push(`${pointer}: must be >= ${schema.minimum}`);
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push(`${pointer}: must be <= ${schema.maximum}`);
+    }
+  }
   if (Array.isArray(value)) {
     if (schema.minItems !== undefined && value.length < schema.minItems) {
       errors.push(`${pointer}: must have at least ${schema.minItems} item(s)`);
+    }
+    if (schema.uniqueItems === true) {
+      const seen = new Set();
+      for (let i = 0; i < value.length; i++) {
+        const key = canonicalJsonKey(value[i]);
+        if (seen.has(key)) {
+          errors.push(`${pointer}: items must be unique (duplicate at index ${i})`);
+          break;
+        }
+        seen.add(key);
+      }
     }
     if (schema.items) {
       for (let i = 0; i < value.length; i++) {
@@ -112,6 +139,24 @@ export function validateJsonSchema(value, schema, pointer = "$") {
         }
       }
     }
+  }
+  if (Array.isArray(schema.allOf)) {
+    for (const sub of schema.allOf) {
+      errors.push(...validateJsonSchema(value, sub, pointer));
+    }
+  }
+  if ("if" in schema) {
+    const matched = validateJsonSchema(value, schema.if, pointer).length === 0;
+    if (matched && "then" in schema) errors.push(...validateJsonSchema(value, schema.then, pointer));
+    else if (!matched && "else" in schema) errors.push(...validateJsonSchema(value, schema.else, pointer));
+  }
+  if ("not" in schema && validateJsonSchema(value, schema.not, pointer).length === 0) {
+    const forbidden = Array.isArray(schema.not?.required) && schema.not.required.length === 1 && Object.keys(schema.not).length === 1
+      ? schema.not.required[0]
+      : undefined;
+    errors.push(forbidden
+      ? `${pointer}: property "${forbidden}" is not allowed here`
+      : `${pointer}: must not match disallowed schema`);
   }
   return errors;
 }
@@ -552,6 +597,9 @@ export async function checkPlugin(rootDir, { strict = false, timeoutMs = 500 } =
               message: isWarn ? problem.slice("warning: ".length) : problem
             });
           });
+          for (const problem of checkCliExamples(cliTable)) {
+            cliFindings.push({ rule: "cli-table", severity: "error", file: pkg.sfd.cli, message: problem });
+          }
           recordCheck("cli-table", cliFindings);
         }
         const allTrapViolations = [...workerReport.trapViolations];
@@ -597,6 +645,9 @@ export async function checkPlugin(rootDir, { strict = false, timeoutMs = 500 } =
         message: isWarn ? problem.slice("warning: ".length) : problem
       });
     });
+    for (const problem of checkCliExamples(cliTable)) {
+      cliFindings.push({ rule: "cli-table", severity: "error", file: pkg.sfd.cli, message: problem });
+    }
     recordCheck("cli-table", cliFindings);
   }
 

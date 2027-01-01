@@ -84,9 +84,12 @@ Mapped documentation passes through `rewriteDocLinks()` after any section
 extraction, so command manuals use the same CLI help references as guides.
 Agent tips omit the leading `: ` separator used by entries without arguments.
 
-Plugin tables add grouped commands to the index and flag manuals to topic
-resolution. Namespace topics list their commands. Descriptor summaries and
-effects are refreshed by `sfd plugin list`; see [plugins.md](plugins.md).
+Plugin tables add grouped commands to the index and sectioned flag manuals to
+topic resolution. Group and subgroup topics (such as `sfd help warden` and
+`sfd help warden persona`) use the same grouped help renderer as
+`sfd <prefix> --help`, and unknown-topic suggestions include plugin prefixes,
+subgroups and commands. Descriptor summaries and effects are refreshed by
+`sfd plugin list`; see [plugins.md](plugins.md).
 
 ## Keeping it in sync
 

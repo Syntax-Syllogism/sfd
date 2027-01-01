@@ -1,0 +1,13 @@
+{
+  "name": "ResultsRetrievalFailed",
+  "message": "Failed to retrieve results: Missing AiEvaluation entity",
+  "exitCode": 4,
+  "actions": [
+    "Missing AiEvaluation entity"
+  ],
+  "context": "AgentTestResults",
+  "warnings": [],
+  "code": "ResultsRetrievalFailed",
+  "status": 4,
+  "commandName": "AgentTestResults"
+}

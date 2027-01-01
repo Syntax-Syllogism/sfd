@@ -1,0 +1,10 @@
+{
+  "name": "Error",
+  "message": "The following error occurred:\n  Exactly one of the following must be provided: --api-name, --authoring-bundle\nSee more help with --help",
+  "exitCode": 2,
+  "context": "AgentPreviewStart",
+  "warnings": [],
+  "code": "2",
+  "status": 2,
+  "commandName": "AgentPreviewStart"
+}

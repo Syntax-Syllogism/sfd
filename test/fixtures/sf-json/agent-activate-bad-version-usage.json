@@ -1,0 +1,10 @@
+{
+  "name": "Error",
+  "message": "Parsing --version \n\tExpected an integer but received: abc\nSee more help with --help",
+  "exitCode": 2,
+  "context": "AgentActivate",
+  "warnings": [],
+  "code": "2",
+  "status": 2,
+  "commandName": "AgentActivate"
+}

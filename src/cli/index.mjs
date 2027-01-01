@@ -32,11 +32,19 @@ import reload from "./reload.mjs";
 import pluginInit from "./plugin-init.mjs";
 import pluginCheck from "./plugin-check.mjs";
 import pluginParity from "./plugin-parity.mjs";
+import * as orgAssign from "./org-assign.mjs";
+import * as agentLifecycle from "./agent-lifecycle.mjs";
+import * as agentTest from "./agent-test.mjs";
+import * as agentPreview from "./agent-preview.mjs";
 
 // Keep this import graph synchronous and free of the client for hook consumers.
 export const cliCommands = Object.freeze([
   help, query, apex, rest, describe, impact, record, listMetadataTypes, listMetadata,
-  deploy, retrieve, tracking, apexTest, logs, logsGet, org, orgList, hook, agentsSnippet,
+  deploy, retrieve, tracking, apexTest, logs, logsGet, org, orgList,
+  orgAssign.permset, orgAssign.permsetLicense,
+  agentLifecycle.activate, agentLifecycle.deactivate, agentLifecycle.create, agentLifecycle.validate, agentLifecycle.publish,
+  agentTest.list, agentTest.run, agentTest.results, agentTest.resume, agentTest.create,
+  agentPreview.start, agentPreview.send, agentPreview.end, agentPreview.sessions, hook, agentsSnippet,
   agentsInstall, discover, op, pluginList, jobStatus, jobWait, jobCancel, jobList, start, stop, status, reload, pluginInit, pluginCheck, pluginParity
 ]);
 
@@ -44,9 +52,23 @@ export const commandsByName = new Map(cliCommands.map(command => [command.name, 
 export const commandPrefixes = new Set(cliCommands.map(({ name }) => name.split(" ")[0]));
 export const SF_JSON_COMMANDS = new Set(cliCommands.filter(command => command.options?.["sf-json"]).map(command => command.name));
 
-/** @param {string[]} positionals */
-export function matchBuiltin([command, subcommand]) {
-  return commandsByName.get(`${command} ${subcommand}`) ?? commandsByName.get(command);
+const MAX_WORDS = Math.max(...cliCommands.map(({ name }) => name.split(" ").length));
+
+/**
+ * The command with the longest name the arguments start with.
+ * @param {string[]} positionals
+ */
+export function matchBuiltin(positionals) {
+  const words = [];
+  for (const word of positionals.slice(0, MAX_WORDS)) {
+    if (word.startsWith("-") || word.includes(" ")) break;
+    words.push(word);
+  }
+  for (; words.length; words.pop()) {
+    const command = commandsByName.get(words.join(" "));
+    if (command) return command;
+  }
+  return undefined;
 }
 
 /** @param {string} command */

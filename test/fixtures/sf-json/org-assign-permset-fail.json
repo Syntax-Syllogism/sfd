@@ -1,0 +1,13 @@
+{
+  "status": 1,
+  "result": {
+    "successes": [],
+    "failures": [
+      {
+        "name": "user1@example.com",
+        "message": "Permission set \"Nope_Set\" not found in target org. Do you need to push source?"
+      }
+    ]
+  },
+  "warnings": []
+}

@@ -1,0 +1,10 @@
+{
+  "name": "MissingRequiredFlagsError",
+  "message": "Required flag(s) missing: api-name.",
+  "exitCode": 1,
+  "context": "AgentPublishAuthoringBundle",
+  "warnings": [],
+  "code": "MissingRequiredFlagsError",
+  "status": 1,
+  "commandName": "AgentPublishAuthoringBundle"
+}

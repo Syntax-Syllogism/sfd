@@ -4,7 +4,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMANDS } from "../src/commands.mjs";
-import { assertManualMappings, extractSection, listGuides, parseFrontmatter, renderCommandManual, renderGuide } from "../src/help-topics.mjs";
+import { assertManualMappings, extractSection, helpUsageError, listGuides, parseFrontmatter, renderCommandManual, renderGuide } from "../src/help-topics.mjs";
 
 test("every registered command has a renderable manual and mapped docs exist", () => {
   assert.doesNotThrow(assertManualMappings);
@@ -84,4 +84,28 @@ test("guide descriptions fall back to the first paragraph after the title", () =
   } finally {
     rmSync(file, { force: true });
   }
+});
+
+test("plugin group, subgroup, manual rendering and unknown-topic suggestions", () => {
+  const table = {
+    plugins: [{
+      name: "warden",
+      commands: [
+        { operation: "warden.access", name: ["warden", "access"], summary: "Audit access", effects: ["read"], flags: [{ name: "type", type: "string", choices: ["a", "b"] }] },
+        { operation: "warden.persona.diff", name: ["warden", "persona", "diff"], summary: "Diff personas", effects: ["read"], flags: [] },
+        { operation: "warden.persona.list", name: ["warden", "persona", "list"], summary: "List personas", effects: ["read"], flags: [] }
+      ]
+    }]
+  };
+  const group = renderCommandManual("warden", table);
+  assert.match(group, /Usage: sfd warden <command> \[flags\]/);
+  assert.match(group, /persona:/);
+  const subgroup = renderCommandManual("warden persona", table);
+  assert.match(subgroup, /Usage: sfd warden persona <command> \[flags\]/);
+  assert.match(subgroup, /warden persona diff/);
+  const manual = renderCommandManual("warden access", table);
+  assert.match(manual, /--type <a\|b>/);
+  assert.match(helpUsageError("wardn", table), /'warden'/);
+  assert.match(helpUsageError("warden acess", table), /'warden access'/);
+  assert.match(helpUsageError("warden prsona", table), /'warden persona'/);
 });

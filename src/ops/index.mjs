@@ -24,8 +24,18 @@ import jobStatus from "./job-status.mjs";
 import jobWait from "./job-wait.mjs";
 import jobCancel from "./job-cancel.mjs";
 import jobList from "./job-list.mjs";
+import orgAssignPermset from "./org-assign-permset.mjs";
+import orgAssignPermsetLicense from "./org-assign-permsetlicense.mjs";
+import * as agentLifecycle from "./agent-lifecycle.mjs";
+import * as agentBundle from "./agent-bundle.mjs";
+import * as agentTest from "./agent-test.mjs";
+import * as agentPreview from "./agent-preview.mjs";
+import { forwardingWarnings } from "./agent-util.mjs";
 
 /** @type {readonly import("../types.js").BuiltinOp[]} */
 export const ops = Object.freeze([ping, status, reload, org, orgList, query, apex, rest, describe, record, impact,
   listMetadataTypes, listMetadata, deploy, retrieve, tracking, logs, logGet, test,
-  jobStatus, jobWait, jobCancel, jobList]);
+  jobStatus, jobWait, jobCancel, jobList, orgAssignPermset, orgAssignPermsetLicense,
+  ...[agentLifecycle.activate, agentLifecycle.deactivate, agentLifecycle.create, agentBundle.validate, agentBundle.publish,
+    agentTest.list, agentTest.run, agentTest.results, agentTest.resume, agentTest.create,
+    agentPreview.start, agentPreview.send, agentPreview.end, agentPreview.sessions].map(forwardingWarnings)]);

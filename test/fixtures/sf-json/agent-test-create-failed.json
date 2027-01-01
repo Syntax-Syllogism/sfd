@@ -1,0 +1,13 @@
+{
+  "name": "DeploymentFailed",
+  "message": "Deployment failed: BotVersion not found, please make sure the bot is deployed and has at least one version",
+  "exitCode": 4,
+  "actions": [
+    "BotVersion not found, please make sure the bot is deployed and has at least one version"
+  ],
+  "context": "AgentTestCreate",
+  "warnings": [],
+  "code": "DeploymentFailed",
+  "status": 4,
+  "commandName": "AgentTestCreate"
+}

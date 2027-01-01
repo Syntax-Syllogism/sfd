@@ -23,6 +23,7 @@ authoring guide. Those subcommands are not separate `sfd help` topics.
 
 `sfd plugin check` validates a plugin statically (`package.json` manifest,
 contained `operations` and `cli` paths, `cli.json` against `cli.schema.json`,
+declared `examples` parsed against each command's flags and choices,
 `oclif.manifest.json` command IDs and mapped flags, vendored `contract.d.ts`
 hash against `packages/sfd-plugin/index.d.ts`, and static scans for forbidden
 `process.cwd()`, `process.exit`, `process.exitCode` and `console.log` calls)
@@ -107,23 +108,39 @@ and every root's `oclif.manifest.json`. See [discover.md](discover.md#loop-fit).
 A plugin declaring `sfd.cli` exposes its static `cli.json` commands directly,
 for example `sfd echo say --text hi`. Flags map to operation option keys;
 integers must be safe integers, file/directory values resolve from the caller's
-cwd, and repeated flags build arrays. Required flags and unknown flags produce
-usage errors. Host flags include `-o`/`--target-org`, `--api-version`,
-`--confirm`, `--json`, `--plan`, `--async`, `--quiet` and `-h`/`--help`. If a
-command declares its own mapped, repeatable or non-boolean `--async` flag, the
-plugin flag wins and host `--async` is unavailable on that direct command (use
-`sfd op <id> --async` instead). Direct commands
+cwd, and repeated flags build arrays. Declared `choices` are validated before
+calling the daemon (including every value of a repeated flag). Required flags,
+missing values and unknown flags produce usage errors naming the command and
+pointing to `sfd <command> --help`. Passing `--dry-run` on a plugin command
+without its own `dry-run` flag points to `--plan` (or notes that a known
+read-only command needs no preview). Host flags include `-o`/`--target-org`,
+`--api-version`, `--confirm`, `--json`, `--plan`, `--async`, `--quiet` and
+`-h`/`--help`. If a command declares its own mapped, repeatable or non-boolean
+`--async` flag, the plugin flag wins and host `--async` is unavailable on that
+direct command (use `sfd op <id> --async` instead). Direct commands
 pass the same safety gate as `op`: exit code 4 with a `--confirm` hash. A
 `cli.json` table cannot declare `confirm`, and rewritten sf commands never
 carry it. Built-in namespaces win collisions;
 otherwise the first discovered command wins. `plugin list` reports conflicts
 and invalid tables. Operations without a valid table still work through `op`.
 
-`sfd help` groups direct commands by plugin. `sfd help echo say` and
-`sfd echo say --help` show flags and summary. Effects and descriptor summaries
-are cached when `sfd plugin list` runs; a cold cache directs readers there for
-effects. `sfd help echo` lists that namespace's commands. Help never imports
-plugin code or starts a daemon.
+`sfd --help` lists installed plugin prefixes compactly without starting the
+daemon. `sfd <prefix>`, `sfd <prefix> --help`, `sfd <prefix> -h` and
+`sfd help <prefix>` print the same grouped help (with multi-word subgroups such
+as `sfd warden persona` grouped by their next word); unknown commands under a
+plugin prefix exit 2 and point to that group's `--help`. `sfd help` groups
+direct commands by plugin. `sfd help echo say` and `sfd echo say --help` render
+a sectioned command manual with usage, summary, optional description, effects,
+command flags (with choices, defaults, descriptions and required markers,
+merging shared host flags such as `-o`, `--api-version`, `--json`, `--plan`,
+`--quiet`, `-h` and unmapped boolean `--async` into common options once while
+preserving their declared aliases and metadata), optional notes, common options
+(omitting `--plan` only when effects are known to be read-only, even if
+declared, while keeping `--confirm` everywhere and keeping plugin-owned
+`--async` in command flags), examples, agent tip, docs and `See also`. Effects and descriptor
+summaries are cached when `sfd plugin list` runs; a cold cache notes that
+effects are not loaded and directs readers to `sfd plugin list`. Help never
+imports plugin code or starts a daemon.
 
 `agents-snippet` preserves the built-in block when there are no plugin
 commands. With plugins, it adds a separate budget: six commands per plugin and

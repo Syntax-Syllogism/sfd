@@ -1,0 +1,18 @@
+{
+  "status": 68,
+  "result": {
+    "successes": [
+      {
+        "name": "user1@example.com",
+        "value": "AgentPlatformBuilder"
+      }
+    ],
+    "failures": [
+      {
+        "name": "user1@example.com",
+        "message": "Permission set \"Nope_Set\" not found in target org. Do you need to push source?"
+      }
+    ]
+  },
+  "warnings": []
+}

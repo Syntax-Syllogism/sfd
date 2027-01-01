@@ -1,0 +1,21 @@
+{
+  "status": 0,
+  "result": {
+    "messages": [
+      {
+        "type": "Inform",
+        "feedbackId": "00000000-0000-4000-8000-000000000011",
+        "isContentSafe": true,
+        "message": "Hello! How can I assist you today?",
+        "id": "00000000-0000-4000-8000-000000000012",
+        "metrics": {},
+        "planId": "00000000-0000-4000-8000-000000000011",
+        "result": [],
+        "citedReferences": []
+      }
+    ],
+    "agentApiName": "Capture_Agent",
+    "sessionId": "00000000-0000-4000-8000-000000000010"
+  },
+  "warnings": []
+}

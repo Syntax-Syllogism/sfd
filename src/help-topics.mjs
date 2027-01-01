@@ -1,4 +1,4 @@
-import { pluginCommands, pluginManual } from "./plugin/cli-table.mjs";
+import { pluginCommands, pluginGroupHelp, pluginGroupPrefixes, pluginManual, pluginPrefixes } from "./plugin/cli-table.mjs";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,8 +136,11 @@ export function renderGuide(name) {
 export function renderCommandManual(name, table) {
   const plugin = pluginCommands(table).find(c => c.name === name);
   if (!COMMANDS.some(c => c.name === name) && plugin) return pluginManual(plugin);
-  const group = table?.plugins.find(p => p.commands.some((/** @type {any} */ c) => c.name[0] === name));
-  if (!COMMANDS.some(c => c.name === name) && group) return group.commands.filter((/** @type {any} */ c) => c.name[0] === name).map((/** @type {any} */ c) => `${c.name.join(" ")}: ${c.summary}`).join("\n");
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (!COMMANDS.some(c => c.name === name) && words.length > 0) {
+    const groupHelp = pluginGroupHelp(words, table);
+    if (groupHelp) return groupHelp;
+  }
   const command = COMMANDS.find(entry => entry.name === name);
   const usage = commandUsage(name);
   if (!command || !usage) return undefined;
@@ -172,9 +175,18 @@ export function renderHelpIndex({ guidesOnly = false, table } = {}) {
   return lines.join("\n");
 }
 
-/** @param {string} topic */
-export function helpUsageError(topic) {
-  const names = [...COMMANDS.map(command => command.name), ...listGuides().map(guide => guide.name)];
+/**
+ * @param {string} topic
+ * @param {{ plugins: any[] }} [table]
+ */
+export function helpUsageError(topic, table) {
+  const names = [...new Set([
+    ...COMMANDS.map(command => command.name),
+    ...listGuides().map(guide => guide.name),
+    ...pluginPrefixes(table),
+    ...pluginGroupPrefixes(table),
+    ...pluginCommands(table).map(command => command.name)
+  ])];
   const near = names
     .map(name => ({ name, distance: editDistance(topic, name) }))
     .filter(item => item.distance <= Math.max(2, Math.floor(topic.length / 3)))

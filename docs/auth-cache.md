@@ -139,12 +139,19 @@ The host never sends tokens.
 ## SfProject guard
 
 `SfProject.clearInstances()` is process-wide, so it is only safe while the
-built-in deploy, retrieve and tracking handlers hold the project queue.
+built-in deploy, retrieve, tracking and project-reading agent handlers hold the
+project queue.
 `projectQueue` sets a flag while its function runs, and `clearProjects()` throws
-`SfProject.clearInstances outside projectQueue` when the flag is not set. All
-three handlers call `clearProjects()` inside `withConn`, which is inside the
+`SfProject.clearInstances outside projectQueue` when the flag is not set. These
+handlers call `clearProjects()` inside `withConn`, which is inside the
 queued function. Retries therefore stay inside the queue too. A new caller of
 `SfProject.clearInstances()` must go through `clearProjects()`.
+
+`@salesforce/agents` finds a project's `.sfdx` store from `process.cwd()`, so the
+`agent create`, `validate`, `publish`, `test create` and `preview` handlers change
+the daemon's directory to the caller's while they hold the queue, and restore it
+afterwards (`inDirectory` in `src/ops/agent-util.mjs`). They also open their own
+connection, because the library caches a JWT per `Connection` object.
 
 ## Testing and soak
 

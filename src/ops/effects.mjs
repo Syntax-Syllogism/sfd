@@ -29,7 +29,12 @@ export const EFFECTS = Object.freeze({
   listMetadataTypes: read, listMetadata: read,
   deploy: orgWrite, retrieve: localWrite, tracking: read,
   logs: read, logGet: read, test: read,
-  jobStatus: read, jobWait: read, jobCancel: orgWrite, jobList: read
+  jobStatus: read, jobWait: read, jobCancel: orgWrite, jobList: read,
+  orgAssignPermset: orgWrite, orgAssignPermsetLicense: orgWrite,
+  agentActivate: orgWrite, agentDeactivate: orgWrite, agentCreate: orgWrite,
+  agentValidateBundle: read, agentPublishBundle: orgWrite,
+  agentTestList: read, agentTestRun: orgWrite, agentTestResults: read, agentTestResume: read, agentTestCreate: orgWrite,
+  agentPreviewStart: orgWrite, agentPreviewSend: orgWrite, agentPreviewEnd: orgWrite, agentPreviewSessions: read
 });
 
 /**

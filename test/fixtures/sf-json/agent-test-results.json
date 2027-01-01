@@ -1,0 +1,70 @@
+{
+  "status": 0,
+  "result": {
+    "endTime": "2027-01-01T00:58:56Z",
+    "startTime": "2027-01-01T00:57:01Z",
+    "status": "COMPLETED",
+    "subjectName": "Capture_Test_SF",
+    "testCases": [
+      {
+        "endTime": "2027-01-01T00:57:06Z",
+        "generatedData": {
+          "actionsSequence": "[]",
+          "generatedResponse": "Hello! How can I assist you today?",
+          "invokedActions": "[]",
+          "outcome": "Hello! How can I assist you today?",
+          "sessionId": "00000000-0000-4000-8000-000000000009",
+          "topic": "topic_selector"
+        },
+        "inputs": {
+          "utterance": "Hello"
+        },
+        "startTime": "2027-01-01T00:57:01Z",
+        "status": "COMPLETED",
+        "testNumber": 1,
+        "testResults": [
+          {
+            "actualValue": "topic_selector",
+            "endTime": "2027-01-01T00:58:56Z",
+            "errorCode": 0,
+            "expectedValue": "agent_router",
+            "metricLabel": "topic_assertion",
+            "name": "topic_assertion",
+            "result": "FAILURE",
+            "score": 0,
+            "startTime": "2027-01-01T00:57:02Z",
+            "status": "COMPLETED",
+            "metricExplainability": ""
+          },
+          {
+            "actualValue": "[]",
+            "endTime": "2027-01-01T00:58:56Z",
+            "errorCode": 0,
+            "expectedValue": "[]",
+            "metricLabel": "actions_assertion",
+            "name": "actions_assertion",
+            "result": "PASS",
+            "score": 1,
+            "startTime": "2027-01-01T00:57:02Z",
+            "status": "COMPLETED",
+            "metricExplainability": ""
+          },
+          {
+            "actualValue": "Hello! How can I assist you today?",
+            "endTime": "2027-01-01T00:58:56Z",
+            "errorCode": 0,
+            "expectedValue": "The agent greets the user politely.",
+            "metricExplainability": "The bot's response is a polite greeting, which aligns with the expected response of greeting the user. No additional information is required, and the response is clear and complete.",
+            "metricLabel": "output_validation",
+            "name": "output_validation",
+            "result": "PASS",
+            "score": 5,
+            "startTime": "2027-01-01T00:57:02Z",
+            "status": "COMPLETED"
+          }
+        ]
+      }
+    ]
+  },
+  "warnings": []
+}

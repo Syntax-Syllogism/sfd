@@ -1,0 +1,10 @@
+{
+  "name": "SingleRecordQuery_NoRecords",
+  "message": "No record found for SELECT Id FROM User WHERE Username='nobody@example.invalid'",
+  "exitCode": 1,
+  "context": "AssignPermSetCommand",
+  "warnings": [],
+  "code": "SingleRecordQuery_NoRecords",
+  "status": 1,
+  "commandName": "AssignPermSetCommand"
+}

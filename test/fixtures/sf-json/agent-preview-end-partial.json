@@ -1,0 +1,10 @@
+{
+  "name": "PreviewEndPartialFailure",
+  "message": "Failed to end 1 session(s): [00000000-0000-0000-0000-000000000000: V6Session not found for sessionId: 00000000-0000-0000-0000-000000000000]. Successfully ended 1 session(s): [00000000-0000-4000-8000-000000000014].",
+  "exitCode": 68,
+  "context": "AgentPreviewEnd",
+  "warnings": [],
+  "code": "PreviewEndPartialFailure",
+  "status": 68,
+  "commandName": "AgentPreviewEnd"
+}

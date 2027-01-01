@@ -53,6 +53,12 @@ version.
 | `sfd logs get <id\|latest>` | Debug, exception, validation, Flow error and high limit usage lines. `--full` prints raw text | `sf apex get log` |
 | `sfd org list [--all] [--status]` | Local authenticated orgs; `--all` includes expired scratch orgs, `--status` adds live checks | `sf org list --skip-connection-status` |
 | `sfd org` | Resolved username, org id, instance URL and API version | `sf org display` |
+| `sfd org assign permset \| permsetlicense -n <name> [-b <user>]` | Assign permission sets or licenses; `-n` and `-b` repeat. Exit 68 on partial success | `sf org assign permset \| permsetlicense` |
+| `sfd agent activate \| deactivate -n <api-name>` | Change which Agentforce agent version is active; `--version <n>` on activate | `sf agent activate \| deactivate` |
+| `sfd agent create --name <label> --spec <yaml>` | Create an agent from a spec; `--preview` saves nothing | `sf agent create` |
+| `sfd agent validate \| publish authoring-bundle -n <api-name>` | Compile or publish an agent authoring bundle | `sf agent validate \| publish authoring-bundle` |
+| `sfd agent test list \| run \| results \| resume \| create` | Run and read agent tests; `--result-format human\|json\|junit\|tap`, `-d <dir>` | `sf agent test …` |
+| `sfd agent preview start \| send \| end \| sessions` | Scripted agent preview; sessions are shared with `sf` | `sf agent preview …` |
 | `sfd hook <agent>`, `check`, `install`, `uninstall` | Agent integration: rewrite `sf` commands before an agent runs them. See [docs/agent-hooks.md](docs/agent-hooks.md) | |
 | `sfd agents-snippet [--write [file]]` | Print agent instructions, or write them into `AGENTS.md` or `CLAUDE.md`. See [Using sfd with coding agents](#using-sfd-with-coding-agents) | |
 | `sfd agents install [--agent <id>] [--yes]` | Install the project instructions and bundled sfd skill | |
@@ -75,10 +81,10 @@ response; `org list --json` has its own shape (see below). Without `-o` the org
 resolves like `sf`: `SF_TARGET_ORG`, then the nearest `.sf/config.json`, then the
 global config.
 
-`--sf-json` prints sf-compatible JSON for `query`, `describe`, `apex`, `org`
-and `org list`, including warnings and error envelopes. It cannot be combined
-with `--json`, `--csv` or `--limit`. Org secrets use sf's redaction placeholder;
-queries fetch all pages. See [agent hooks](docs/agent-hooks.md#sf-compatible-json).
+`--sf-json` prints sf-compatible JSON for `query`, `describe`, `apex`, `org`,
+`org list`, `org assign` and the `agent` commands, including warnings and error
+envelopes. It cannot be combined with `--json`, `--csv` or `--limit`. Org
+secrets use sf's redaction placeholder; queries fetch all pages. See [agent hooks](docs/agent-hooks.md#sf-compatible-json).
 
 `sfd list-metadata-types` sorts supported types, marks folder-based types with
 `(folder)` and shows up to six child names. Its daemon cache is scoped to the org
@@ -126,7 +132,8 @@ filtering, status checks and the JSON allowlist are described in
 Exit codes: `0` success, `1` the operation failed (including a compile error,
 a failed deploy, a failing test, or a plugin operation that reported failed items),
 `2` usage error, `3` the daemon could
-not be reached or started, or a request timed out, `4` approval required or policy denied.
+not be reached or started, or a request timed out, `4` approval required or policy denied,
+`68` partial success (some assignments or preview sessions succeeded and others failed).
 Production writes require a single-use `--confirm <hash>`; see
 [Safety policy](docs/safety.md). Unreadable input files are
 usage errors and include the file path.
@@ -194,8 +201,11 @@ it, and `stop` shuts it down even if its protocol differs.
   and `--sf-json` is uncapped for compatibility. Compact results preserve
   `done` and any continuation URL supplied by Salesforce; see
   [docs/query.md](docs/query.md) for the limit rules.
-- Deploys, retrieves and `tracking` share one queue per daemon, so they run
-  one at a time. Deploys reload `sfdx-project.json` on every call.
+- Deploys, retrieves, `tracking` and the agent commands that read or write the
+  project (`agent create`, `validate`, `publish`, `test create`, and
+  `preview start|send|end`) share one queue per daemon, so they run one at a
+  time. See [Agentforce agents](docs/agentforce.md#queue-backoff-and-defaults).
+  Deploys reload `sfdx-project.json` on every call.
 - If the client stops waiting (Ctrl-C, or an agent's tool timeout) during a
   `deploy`, `retrieve` or `test`, the daemon stops waiting and frees the queue.
   The org job keeps running. The daemon log records its deploy, retrieve or test

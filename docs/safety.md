@@ -18,13 +18,36 @@ job's org), `src/ops/org-list.mjs` (its own check), `src/hooks.mjs`
 
 | Effect | Built-in commands | Scratch | Sandbox | Production / unknown |
 | --- | --- | --- | --- | --- |
-| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test, job status/wait/list | allow | allow | allow |
+| `read` | query, describe, record, impact, metadata lists, logs, org, org list, tracking, test, job status/wait/list, agent validate authoring-bundle, agent test list/results/resume, agent preview sessions | allow | allow | allow |
 | `local-write` | retrieve | allow | allow | allow |
-| `org-write` | deploy, apex, REST POST/PATCH/PUT, job cancel | allow | allow | ask |
+| `org-write` | deploy, apex, REST POST/PATCH/PUT, job cancel, org assign permset/permsetlicense, agent activate/deactivate/create, agent publish authoring-bundle, agent test run/create, agent preview start/send/end | allow | allow | ask |
 | `destructive` | REST DELETE | allow | ask | ask |
 
 `ping`, `status`, `reload` and `job status`/`wait`/`list` are daemon commands that never reach an org, so they
-skip the generic gate.
+skip the generic gate. So does `agent preview sessions`, which only reads the
+project's session files.
+
+## Org assignment and Agentforce commands
+
+`org assign permset` and `permsetlicense` grant access, so they are org writes.
+Both exit **68** when some assignments succeed and others fail, as `sf` does.
+Running one again is safe for a license already held (a warning); a permission
+set already assigned is reported as a failure.
+
+`agent validate authoring-bundle` compiles a script and stores nothing, so it is
+a read. `agent test run` executes the agent's actions in the org, unlike Apex
+tests nothing rolls them back, so it is an org write. Preview sessions can run
+live actions, and `agent create --preview` and `agent test create --preview`
+keep their command's org-write classification.
+
+The agent commands never prompt. `agent preview end --all` needs `-p`,
+`agent test create` needs `--force-overwrite` to replace an existing test, and
+`agent activate` without `--version` takes the latest version that is not Active and warns.
+In text mode, failures exit 1 rather than plugin-agent's command-specific codes,
+because 4 means approval required in sfd. `--sf-json` uses plugin-agent's codes, so
+there a failed call also exits 4 and the error `name` tells it apart from
+`ApprovalRequired`. `agent preview end --all` keeps exit 68 for a partial failure. The commands themselves are described in
+[org-assign.md](org-assign.md) and [agentforce.md](agentforce.md).
 
 `job cancel` is gated only when the cancel reaches an org, which today means a
 running deploy job (it calls `cancelDeploy`). The check uses the username the

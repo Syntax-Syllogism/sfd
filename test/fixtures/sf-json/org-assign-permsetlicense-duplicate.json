@@ -1,0 +1,15 @@
+{
+  "status": 0,
+  "result": {
+    "successes": [
+      {
+        "name": "user1@example.com",
+        "value": "AgentforceServiceAgentBuilderPsl"
+      }
+    ],
+    "failures": []
+  },
+  "warnings": [
+    "The user \"user1@example.com\" already has the Permission Set License \"AgentforceServiceAgentBuilderPsl\""
+  ]
+}

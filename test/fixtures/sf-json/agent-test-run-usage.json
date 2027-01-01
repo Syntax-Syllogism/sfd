@@ -1,0 +1,10 @@
+{
+  "name": "MissingRequiredFlagsError",
+  "message": "When using --json, you must also specify the required flag(s): api-name.",
+  "exitCode": 1,
+  "context": "AgentTestRun",
+  "warnings": [],
+  "code": "MissingRequiredFlagsError",
+  "status": 1,
+  "commandName": "AgentTestRun"
+}

@@ -1,0 +1,13 @@
+{
+  "status": 1,
+  "result": {
+    "successes": [],
+    "failures": [
+      {
+        "name": "nobody@example.invalid",
+        "message": "No record found for select Id from User where Username = 'nobody@example.invalid'"
+      }
+    ]
+  },
+  "warnings": []
+}

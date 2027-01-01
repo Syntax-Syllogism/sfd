@@ -18,6 +18,10 @@ export interface SfRewriteMeta {
   command: string;
   flags: SfFlagSpec[];
   required?: string;
+  /** sf flag names that must all be present. */
+  requiredFlags?: string[];
+  /** sf flag names of which exactly one must be present. */
+  oneOf?: string[];
   positional?: boolean;
 }
 
@@ -39,6 +43,8 @@ export interface CliCommand {
   defaultWaitMinutes?: number;
   helpOptions?: string[];
   hidden?: boolean;
+  /** The command takes no arguments after its name. */
+  noArgs?: boolean;
   subcommandError?: string;
   rejectEarlySfJson?: boolean;
   runEarly?(args: string[]): Promise<number>;

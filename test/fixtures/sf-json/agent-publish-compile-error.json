@@ -1,0 +1,38 @@
+{
+  "name": "CompileAgentScriptError",
+  "message": "CompilationError: Missing : [Ln 17, Col 24]\nSemanticError: Unknown field `bogus` in start_agent agent_router [Ln 18, Col 4]\nCompilationError: Syntax error: unexpected `:` [Ln 18, Col 11]",
+  "exitCode": 1,
+  "context": "AgentPublishAuthoringBundle",
+  "data": {
+    "errors": [
+      {
+        "errorType": "CompilationError",
+        "description": "Missing :",
+        "lineStart": 17,
+        "lineEnd": 17,
+        "colStart": 24,
+        "colEnd": 24
+      },
+      {
+        "errorType": "SemanticError",
+        "description": "Unknown field `bogus` in start_agent agent_router",
+        "lineStart": 18,
+        "lineEnd": 18,
+        "colStart": 4,
+        "colEnd": 9
+      },
+      {
+        "errorType": "CompilationError",
+        "description": "Syntax error: unexpected `:`",
+        "lineStart": 18,
+        "lineEnd": 18,
+        "colStart": 11,
+        "colEnd": 12
+      }
+    ]
+  },
+  "warnings": [],
+  "code": "CompileAgentScriptError",
+  "status": 1,
+  "commandName": "AgentPublishAuthoringBundle"
+}

@@ -102,6 +102,12 @@ export interface CliCommand {
   /** sfd command words, e.g. ["warden", "access"]. */
   name: string[];
   summary: string;
+  /** Optional single-line extended description shown in command manuals. */
+  description?: string;
+  /** Optional single-line cross-flag rules or caveats shown in command manuals. */
+  notes?: string[];
+  /** Optional runnable example invocations validated by `sfd plugin check`. */
+  examples?: { command: string; description?: string }[];
   agentTip?: string;
   docs?: string;
   /** sf command words for the rewrite hook, e.g. ["warden", "access"]. */
@@ -120,6 +126,12 @@ export interface CliFlag {
   /** Key in optionsSchema this flag maps to; omitted for target-org/api-version (host handles those). */
   option?: string;
   required?: boolean;
+  /** Optional single-line help description. */
+  description?: string;
+  /** Optional allowed values for non-boolean flags. */
+  choices?: string[];
+  /** Optional default value displayed in command manuals. */
+  default?: string | boolean | number;
 }
 
 export const API_VERSIONS: readonly ApiVersion[];

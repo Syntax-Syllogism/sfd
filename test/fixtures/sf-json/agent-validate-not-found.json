@@ -1,0 +1,10 @@
+{
+  "name": "AABNotFound",
+  "message": "Cannot find an authoring bundle named 'Nope_Agent' in the project. Searched in: /home/dev/project/force-app/",
+  "exitCode": 1,
+  "context": "AgentValidateAuthoringBundle",
+  "warnings": [],
+  "code": "AABNotFound",
+  "status": 1,
+  "commandName": "AgentValidateAuthoringBundle"
+}

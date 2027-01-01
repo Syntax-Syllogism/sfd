@@ -515,3 +515,137 @@ export function formatMetadataList({ groups }, { details = false } = {}) {
     return header ? [header, ...lines.map((/** @type {string} */ line) => `  ${line}`)].join("\n") : lines.join("\n");
   }).join("\n");
 }
+
+/** @param {{ successes: { name: string, value: string }[], failures: { name: string, message: string }[] }} result */
+export function formatAssignments({ successes, failures }) {
+  return [
+    ...successes.map(s => `assigned ${s.value} to ${s.name}`),
+    ...failures.map(f => `failed for ${f.name}: ${f.message}`)
+  ].join("\n");
+}
+
+/** @param {string} raw A scorer's JSON response. */
+function scorerOutcome(raw) {
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
+/**
+ * The checks of one test case, for either runner's result shape.
+ * @param {any} testCase
+ * @returns {{ name: string, pass: boolean, expected?: string, actual?: string, reason?: string }[]}
+ */
+function testChecks(testCase) {
+  if (testCase.testScorerResults) {
+    return testCase.testScorerResults.map((/** @type {any} */ scorer) => {
+      const outcome = scorerOutcome(scorer.scorerResponse);
+      return { name: scorer.scorerName, pass: String(outcome.status).toUpperCase() === "PASS", expected: outcome.expectedValue, actual: outcome.actualValue, reason: outcome.reasoning };
+    });
+  }
+  return (testCase.testResults ?? []).map((/** @type {any} */ r) => ({
+    // Latency is a measurement, which sf never counts as a failure.
+    name: r.name, pass: r.result === "PASS" || r.name === "output_latency_milliseconds",
+    expected: r.expectedValue, actual: r.status === "ERROR" ? r.errorMessage : r.actualValue, reason: r.metricExplainability
+  }));
+}
+
+/**
+ * Agent test results, compact: one line per case, with its failed checks.
+ * @param {any} response
+ * @param {boolean} [verbose] List every check.
+ */
+export function formatAgentTest(response, verbose) {
+  let passed = 0;
+  const lines = [`status: ${response.status}`];
+  for (const testCase of response.testCases) {
+    const checks = testChecks(testCase);
+    // A case that could not run has not passed, whatever its checks say.
+    const errored = testCase.status === "ERROR";
+    const pass = !errored && checks.length > 0 && checks.every(c => c.pass);
+    if (pass) passed++;
+    const utterance = testCase.inputs?.utterance;
+    lines.push(`#${testCase.testNumber} ${errored ? "ERROR" : pass ? "PASS" : "FAIL"}${utterance ? ` ${utterance}` : ""}`);
+    for (const check of checks) {
+      if (check.pass && !verbose) continue;
+      lines.push(`  ${check.pass ? "pass" : "FAIL"} ${check.name}: expected ${check.expected ?? "-"}, got ${check.actual ?? "-"}${verbose && check.reason ? ` (${check.reason})` : ""}`);
+    }
+  }
+  lines.push(`passed ${passed}/${response.testCases.length}`);
+  return lines.join("\n");
+}
+
+/**
+ * A double-quoted YAML scalar. A JSON string is one, once the characters that
+ * JSON leaves raw and YAML rejects or reads as line breaks are escaped.
+ * @param {unknown} value
+ */
+const yamlString = value => JSON.stringify(String(value)).replace(/[\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff]/g,
+  c => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/**
+ * A TAP test point description: one line, with no "#" to start a TODO or SKIP
+ * directive and no closing "{" to open a subtest. TAP 13 parsers do not all
+ * read backslash escapes, so the characters are swapped instead.
+ * @param {string} value
+ */
+const tapDescription = value => value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+  .replaceAll("#", "\uff03").replace(/\{(?=\s*$)/, "(");
+
+/**
+ * Escaped XML text. Code points XML 1.0 forbids cannot be written even as
+ * character references, so they become U+FFFD.
+ * @param {unknown} value
+ */
+const xmlString = value => String(value).replace(/[^\t\n\r\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, "\ufffd")
+  .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+/**
+ * JUnit or TAP for Agentforce Studio results, which `@salesforce/agents` converts
+ * only for Testing Center runs.
+ * @param {any} response
+ * @param {string} format "junit" or "tap".
+ */
+export function formatStudioReport(response, format) {
+  const cases = response.testCases.map((/** @type {any} */ c) => ({ number: c.testNumber, checks: testChecks(c) }));
+  if (format === "tap") {
+    let count = 0;
+    const lines = cases.flatMap((/** @type {any} */ c) => {
+      // A case that no scorer ran on has not passed.
+      if (!c.checks.length) return [`not ok ${++count} ${c.number}`, "  ---", "  message: No scorer results", "  ..."];
+      return c.checks.flatMap((/** @type {any} */ check) => {
+        const line = `${check.pass ? "ok" : "not ok"} ${++count} ${c.number}.${tapDescription(check.name)}`;
+        return check.pass ? [line] : [line, "  ---", `  message: ${yamlString(check.reason ?? "Unknown error")}`, `  scorer: ${yamlString(check.name)}`,
+          `  actual: ${yamlString(check.actual ?? "")}`, `  expected: ${yamlString(check.expected ?? "")}`, "  ..."];
+      });
+    });
+    return `TAP version 13\n1..${count}\n${lines.join("\n")}`;
+  }
+  // sf puts <failure> straight under <testsuite>, which CI readers count as no
+  // tests at all, so each agent test case is a <testcase> here. One <failure>
+  // per failed case keeps readers that count elements in step with the totals.
+  const name = "AgentforceStudioTest";
+  let failed = 0;
+  const testcases = cases.flatMap((/** @type {any} */ c) => {
+    const bad = c.checks.filter((/** @type {any} */ check) => !check.pass);
+    const open = `    <testcase classname="${name}" name="${xmlString(c.number)}" assertions="${c.checks.length}"`;
+    // A case that no scorer ran on has not passed.
+    if (c.checks.length && !bad.length) return [`${open}/>`];
+    failed++;
+    const message = bad.map((/** @type {any} */ check) => `${check.name}: ${check.reason ?? "Unknown error"}`).join("; ") || "No scorer results";
+    const type = bad.map((/** @type {any} */ check) => check.name).join(",");
+    return [`${open}>`, `      <failure message="${xmlString(message)}"${type ? ` type="${xmlString(type)}"` : ""}/>`, "    </testcase>"];
+  });
+  const counts = `tests="${cases.length}" failures="${failed}"`;
+  return ['<?xml version="1.0" encoding="UTF-8"?>',
+    `<testsuites name="${name}" ${counts}>`,
+    `  <testsuite name="${name}" ${counts}>`,
+    "    <properties>",
+    `      <property name="status" value="${xmlString(response.status)}"/>`,
+    "    </properties>",
+    ...testcases, "  </testsuite>", "</testsuites>"].join("\n");
+}
+
+/**
+ * sf's exit code for a bulk assignment: 68 when only part of it succeeded.
+ * @param {{ successes: unknown[], failures: unknown[] }} result
+ */
+export const assignmentStatus = ({ successes, failures }) => failures.length ? successes.length ? 68 : 1 : 0;

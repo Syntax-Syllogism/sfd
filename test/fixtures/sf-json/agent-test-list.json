@@ -1,0 +1,32 @@
+{
+  "status": 0,
+  "result": [
+    {
+      "createdById": "005000000000000003",
+      "createdByName": "User User",
+      "createdDate": "2027-01-01T00:56:51.000Z",
+      "fileName": "aiEvaluationDefinitions/Capture_Test_SFD.aiEvaluationDefinition",
+      "fullName": "Capture_Test_SFD",
+      "id": "4KC000000000000004",
+      "lastModifiedById": "005000000000000003",
+      "lastModifiedByName": "User User",
+      "lastModifiedDate": "2027-01-01T00:56:51.000Z",
+      "manageableState": "unmanaged",
+      "type": "AiEvaluationDefinition"
+    },
+    {
+      "createdById": "005000000000000003",
+      "createdByName": "User User",
+      "createdDate": "2027-01-01T00:56:48.000Z",
+      "fileName": "aiEvaluationDefinitions/Capture_Test_SF.aiEvaluationDefinition",
+      "fullName": "Capture_Test_SF",
+      "id": "4KC000000000000005",
+      "lastModifiedById": "005000000000000003",
+      "lastModifiedByName": "User User",
+      "lastModifiedDate": "2027-01-01T00:56:48.000Z",
+      "manageableState": "unmanaged",
+      "type": "AiEvaluationDefinition"
+    }
+  ],
+  "warnings": []
+}

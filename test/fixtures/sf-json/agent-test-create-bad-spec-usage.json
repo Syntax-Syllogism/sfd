@@ -1,0 +1,10 @@
+{
+  "name": "Error",
+  "message": "Parsing --spec \n\tEnter an existing test spec YAML file\nSee more help with --help",
+  "exitCode": 2,
+  "context": "AgentTestCreate",
+  "warnings": [],
+  "code": "2",
+  "status": 2,
+  "commandName": "AgentTestCreate"
+}

@@ -1,0 +1,10 @@
+{
+  "name": "MissingRequiredFlagsError",
+  "message": "Missing required flags: name.",
+  "exitCode": 1,
+  "context": "AgentCreate",
+  "warnings": [],
+  "code": "MissingRequiredFlagsError",
+  "status": 1,
+  "commandName": "AgentCreate"
+}

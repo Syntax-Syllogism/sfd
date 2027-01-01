@@ -1,0 +1,20 @@
+{
+  "status": 68,
+  "result": {
+    "successes": [
+      {
+        "name": "user1@example.com",
+        "value": "EinsteinGPTPromptTemplatesPsl"
+      }
+    ],
+    "failures": [
+      {
+        "name": "user1@example.com",
+        "message": "PermissionSetLicense not found: Nope_Psl"
+      }
+    ]
+  },
+  "warnings": [
+    "The user \"user1@example.com\" already has the Permission Set License \"EinsteinGPTPromptTemplatesPsl\""
+  ]
+}

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-01
+
+### Added
+
+- `sfd org assign permset` and `sfd org assign permsetlicense` assign permission sets and licenses. `-n` and `-b` repeat, and exit code 68 means partial success
+- `sfd agent` commands for Agentforce: `activate`, `deactivate`, `create`, `validate authoring-bundle`, `publish authoring-bundle`, `test list|run|results|resume|create` and scripted `preview start|send|end|sessions`
+- Agent hooks rewrite the matching `sf org assign` and `sf agent` commands, and `--sf-json` returns sf-compatible JSON for them. Org writes need `--confirm` on production and unknown orgs
+- `sfd <prefix> --help` lists a plugin's commands and `sfd --help` lists plugin prefixes
+- Plugin `cli.json` tables accept optional help fields: `description`, `notes`, `examples` and per-flag `description`, `choices` and `default`
+
+### Changed
+
+- Plugin command manuals are split into sections and show flag choices, defaults and required flags
+- Plugin commands report bad choices, unknown options and missing required flags with a help hint, and `--dry-run` points to `--plan`
+- `sfd plugin check` fails on examples that do not parse
+
+### Fixed
+
+- An unknown `sfd org assign` command exits 2 instead of running `sfd org`
+
+### Security
+
+- Security reports are now sent to contact@syntax-syllogism.com
+
 ## [0.12.4] - 2026-12-30
 
 ### Security

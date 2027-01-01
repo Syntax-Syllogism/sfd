@@ -1,0 +1,13 @@
+{
+  "status": 0,
+  "result": [
+    {
+      "agentId": "0Xx000000000000013",
+      "displayName": "Capture_Agent",
+      "sessionId": "00000000-0000-4000-8000-000000000010",
+      "timestamp": "2027-01-01T00:55:45.243Z",
+      "sessionType": "published"
+    }
+  ],
+  "warnings": []
+}

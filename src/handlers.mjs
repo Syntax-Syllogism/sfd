@@ -42,6 +42,17 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
   const sdr = lazy("@salesforce/source-deploy-retrieve");
   const apex = lazy("@salesforce/apex-node");
   const tracking = lazy("@salesforce/source-tracking");
+  const yaml = lazy("yaml");
+  const loadAgents = lazy("@salesforce/agents");
+  // Older or custom sf installs ship without it; only the agent commands need it.
+  const agents = () => {
+    try { return loadAgents(); }
+    catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error;
+      throw Object.assign(new Error("This command needs @salesforce/agents, which the installed sf CLI does not provide. Update sf (sf update), or run the `sf agent ...` command directly."),
+        { name: "AgentsUnavailable" });
+    }
+  };
   const enqueueProject = serial();
   let inProjectQueue = false;
   /** @type {<T>(fn: () => Promise<T>, signal?: AbortSignal) => Promise<T>} */
@@ -129,7 +140,7 @@ export function createHandlers(sfRoot, { home = homedir(), load = sfRequire(sfRo
     const execute = jobCtx => {
       /** @type {OpContext} */
       const ctx = {
-        session, core, Duration, sdr, apex, tracking, home, getPolicy, clearProjects, jobs: jobStore,
+        session, core, Duration, sdr, apex, tracking, agents, yaml, home, getPolicy, clearProjects, jobs: jobStore,
         signal: jobCtx?.signal ?? transport?.signal,
         emit: jobCtx?.emit ?? transport?.emit,
         onCancel: jobCtx?.onCancel,

@@ -1,0 +1,13 @@
+{
+  "name": "ActivationFailed",
+  "message": "Failed to activate agent: Version 99 not found for this agent.",
+  "exitCode": 4,
+  "actions": [
+    "Version 99 not found for this agent."
+  ],
+  "context": "AgentActivate",
+  "warnings": [],
+  "code": "ActivationFailed",
+  "status": 4,
+  "commandName": "AgentActivate"
+}

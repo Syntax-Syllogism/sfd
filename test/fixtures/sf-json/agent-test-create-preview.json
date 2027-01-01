@@ -1,0 +1,8 @@
+{
+  "status": 0,
+  "result": {
+    "path": "/home/dev/project/Capture_Prev-preview-2027-01-01T00_56_54.248Z.xml",
+    "contents": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AiEvaluationDefinition xmlns=\"http://soap.sforce.com/2006/04/metadata\">\n    <description>capture</description>\n    <name>Capture Test</name>\n    <subjectName>Capture_Agent</subjectName>\n    <subjectType>AGENT</subjectType>\n    <testCase>\n        <expectation>\n            <expectedValue>agent_router</expectedValue>\n            <name>topic_sequence_match</name>\n        </expectation>\n        <expectation>\n            <expectedValue>[]</expectedValue>\n            <name>action_sequence_match</name>\n        </expectation>\n        <expectation>\n            <expectedValue>The agent greets the user politely.</expectedValue>\n            <name>bot_response_rating</name>\n        </expectation>\n        <inputs>\n            <utterance>Hello</utterance>\n        </inputs>\n        <number>1</number>\n    </testCase>\n</AiEvaluationDefinition>\n"
+  },
+  "warnings": []
+}

@@ -1,0 +1,13 @@
+{
+  "name": "TestNotFound",
+  "message": "Test definition 'Nope_Test' not found.",
+  "exitCode": 2,
+  "actions": [
+    "Try running \"sf agent test list -o user1@example.com\" to see available options"
+  ],
+  "context": "AgentTestRun",
+  "warnings": [],
+  "code": "TestNotFound",
+  "status": 2,
+  "commandName": "AgentTestRun"
+}

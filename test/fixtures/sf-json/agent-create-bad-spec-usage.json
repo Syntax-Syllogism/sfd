@@ -1,0 +1,10 @@
+{
+  "name": "Error",
+  "message": "Parsing --spec \n\tPlease enter an existing agent spec (yaml) file\nSee more help with --help",
+  "exitCode": 2,
+  "context": "AgentCreate",
+  "warnings": [],
+  "code": "2",
+  "status": 2,
+  "commandName": "AgentCreate"
+}

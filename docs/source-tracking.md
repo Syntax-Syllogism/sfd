@@ -93,10 +93,14 @@ deploy (`--check-only`) changes nothing and does not update tracking.
 ## Serialization
 
 Deploy, retrieve and tracking share one queue inside the daemon (`projectQueue` in
-`src/handlers.mjs`). Source Deploy Retrieve and source tracking keep
-process-wide state, so these operations never run concurrently in one daemon,
-except for the orphaned library poll described below. Operations that do not
-touch the project (query, describe, REST, Apex, test) are not queued.
+`src/handlers.mjs`), and so do the agent operations that touch the project:
+`agent create`, `validate`, `publish`, `test create`, and `preview start`, `send`
+and `end`. Source Deploy Retrieve and source tracking keep process-wide state, so
+these operations never run concurrently in one daemon, except for the orphaned
+library poll described below. Operations that do not touch the project (query,
+describe, REST, Apex, test, org assign, activate and deactivate, the agent test
+run, list, results and resume commands, and preview sessions) are not queued.
+See [Agentforce agents](agentforce.md#queue-backoff-and-defaults).
 
 When policy resolves a username, the daemon checks that username again when the
 operation reaches the front of the queue. If an alias changed while the

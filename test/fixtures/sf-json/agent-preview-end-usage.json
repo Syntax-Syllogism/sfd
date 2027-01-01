@@ -1,0 +1,10 @@
+{
+  "name": "ExactlyOneRequired",
+  "message": "Exactly one of the following must be provided: --api-name, --authoring-bundle",
+  "exitCode": 2,
+  "context": "AgentPreviewEnd",
+  "warnings": [],
+  "code": "ExactlyOneRequired",
+  "status": 2,
+  "commandName": "AgentPreviewEnd"
+}

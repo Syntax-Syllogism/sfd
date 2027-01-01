@@ -3,12 +3,14 @@ import { parseArgs } from "node:util";
 import { call, DaemonError, VERSION } from "../src/client.mjs";
 import { findProjectDir, resolveTargetOrg } from "../src/project.mjs";
 import { paths, RuntimeDirError } from "../src/paths.mjs";
-import { COMMON_FLAGS, SHARED_OPTIONS, commandHelp, commandUsage } from "../src/commands.mjs";
+import { COMMON_FLAGS, SHARED_OPTIONS, commandHelp, commandUsage, parserOptions } from "../src/commands.mjs";
 import { commandPrefixes, matchBuiltin, subcommandError } from "../src/cli/index.mjs";
 import { print, responseError } from "../src/cli/util.mjs";
 import { UsageError } from "../src/usage-error.mjs";
 import { runDirectPlugin } from "../src/cli/plugin-direct.mjs";
-import { SF_JSON_COMMANDS, sfEnvelope, sfError } from "../src/sf-json.mjs";
+import { pluginPrefixes } from "../src/plugin/cli-table.mjs";
+import { loadTable } from "../src/plugin/table-cache.mjs";
+import { SF_JSON_COMMANDS, sfEnvelope, sfError, sfInvalidInteger, sfMissingFile, sfMissingFlags } from "../src/sf-json.mjs";
 
 const USAGE = `sfd ${VERSION}: fast Salesforce CLI operations through a warm local daemon
 
@@ -27,6 +29,16 @@ Common options:
 Run 'sfd help <command|guide>' for full documentation.
 
 Exit codes: 0 success, 1 operation failed, 2 usage error, 3 daemon error, 4 approval required or policy denied.`;
+
+function formatUsage() {
+  const prefixes = pluginPrefixes(loadTable());
+  if (!prefixes.length) return USAGE;
+  const lines = prefixes.map(prefix => `  ${prefix.padEnd(22)}Run 'sfd ${prefix} --help' for commands`);
+  return USAGE.replace(
+    "\n\nRun 'sfd help <command|guide>'",
+    `\n\nPlugins:\n${lines.join("\n")}\n\nRun 'sfd help <command|guide>'`
+  );
+}
 
 /**
  * @param {import("../src/types.js").CliCommand} entry
@@ -69,7 +81,10 @@ async function runRequest(entry, ctx) {
 
 /** @param {string[]} argv */
 async function run(argv) {
-  if (argv.includes("--version")) { print(`sfd ${VERSION}`); return 0; }
+  // A lenient first pass names the command, whose own flags then drive parsing.
+  const named = matchBuiltin(parseArgs({ args: argv, options: SHARED_OPTIONS, allowPositionals: true, strict: false }).positionals);
+  // `agent activate --version <n>` is that command's flag, not sfd's.
+  if (argv.includes("--version") && !named?.options?.version) { print(`sfd ${VERSION}`); return 0; }
 
   const early = matchBuiltin(argv);
   if (early?.runEarly && !argv[0].includes(" ")) {
@@ -83,7 +98,7 @@ async function run(argv) {
     if (status !== undefined) return status;
   }
 
-  const { values: parsed, positionals } = parseArgs({ args: argv, options: SHARED_OPTIONS, allowPositionals: true });
+  const { values: parsed, positionals } = parseArgs({ args: argv, options: parserOptions(named), allowPositionals: true });
   /** @type {import("../src/types.js").CliContext["values"]} */
   const values = parsed;
   const [command] = positionals;
@@ -96,9 +111,10 @@ async function run(argv) {
     print(usage);
     return 0;
   }
-  if (values.help || !command) { print(USAGE); return 0; }
+  if (values.help || !command) { print(formatUsage()); return 0; }
   if (values["sf-json"] && (!SF_JSON_COMMANDS.has(entry?.name) || values.csv || values.json || values.limit !== undefined)) {
-    throw new UsageError("--sf-json requires query, describe, apex, org or org list, without --csv, --json or --limit.");
+    const names = [...SF_JSON_COMMANDS];
+    throw new UsageError(`--sf-json requires ${names.slice(0, -1).join(", ")} or ${names.at(-1)}, without --csv, --json or --limit.`);
   }
   if (entry) {
     for (const [flag, value] of Object.entries(values)) {
@@ -110,7 +126,13 @@ async function run(argv) {
   if (!entry || command.includes(" ") || !(entry.run || entry.request)) {
     throw new UsageError(subcommandError(command) ?? unknown);
   }
+  if (entry.noArgs && positionals.length > entry.name.split(" ").length) {
+    throw new UsageError(`Unknown command: ${positionals.join(" ")}. Run sfd --help.`);
+  }
   const cwd = process.cwd();
+  // Under --sf-json a parser or missing-file/flag refusal reads as sf reports it, not as sfd's usage error.
+  const refusal = values["sf-json"] ? sfInvalidInteger(entry.op, values) ?? sfMissingFile(entry.op, values, cwd) ?? sfMissingFlags(entry.op, values) : undefined;
+  if (refusal) { print(refusal); return refusal.status; }
   /** @type {import("../src/types.js").CliContext} */
   const ctx = {
     values, cwd, rest: positionals.slice(entry.name.split(" ").length),

@@ -53,6 +53,11 @@ describe behaviour; see the [documentation index](README.md).
   wraps each descriptor as policy gate → project queue → `session.withConn`.
   `src/org-session.mjs` holds daemon-wide org state (cached orgs, auth
   invalidation, org types, metadata and sObject describes, TraceFlags, API usage).
+  `@salesforce/agents` is loaded only when an `agent` operation runs, and an sf
+  install without it fails just those. The `agent` operations are
+  `src/ops/agent-*.mjs`, grouped by topic; their user guide is
+  [agentforce.md](agentforce.md), and the permission commands in
+  `src/ops/org-assign-*.mjs` are in [org-assign.md](org-assign.md).
   `src/ops/<name>.mjs` is one descriptor per operation (the `BuiltinOp` type in
   `src/types.d.ts` lists its fields), registered in `src/ops/index.mjs`.
   Effects live in `src/ops/effects.mjs`, which has no imports, because the hook
